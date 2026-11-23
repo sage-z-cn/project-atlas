@@ -4,6 +4,15 @@ All notable changes to the "project-atlas" extension will be documented in this 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+#### 1.37.1
+**新功能**
+- **Git**: 分支行悬停时在分支名后内联显示上游分支
+- **Panel**: 分支行悬停时内联显示上游分支
+
+**改进**
+- **Task**: 子项目任务改为通过 executeTask 统一执行
+- **Commit**: 仓库行改为两行网格布局，避免窄弹窗下仓库名称被挤压
+
 #### 1.37.0
 **新功能**
 - **Git**: 支持手动深层扫描仓库
