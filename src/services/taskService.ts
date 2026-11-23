@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import * as fs from "fs";
 import * as path from "path";
+import * as os from "os";
 import type { TaskItem, TaskSource, PackageManager } from "../models/task";
 import { toForwardSlash } from "../utils/pathUtils";
 
@@ -26,6 +27,24 @@ interface PersistedRunningTask {
   taskName?: string;
   cwd?: string;
   startedAt: number;
+}
+
+/** Values substituted for `${...}` references in a sub-project task definition. */
+interface TaskVariables {
+  /** Directory owning the tasks.json — what `${workspaceFolder}` means there. */
+  workspaceFolder: string;
+  /** Working directory the task will start in. */
+  cwd: string;
+}
+
+/** Execution options resolved from a task definition's `options` block. */
+interface TaskExecutionOptions {
+  cwd: string;
+  env?: { [key: string]: string };
+  /** Custom shell executable (tasks.json `options.shell.executable`). */
+  executable?: string;
+  /** Args for the custom shell (tasks.json `options.shell.args`). */
+  shellArgs?: string[];
 }
 
 /**
@@ -956,17 +975,20 @@ export class TaskService {
   }
 
   /**
-   * Execute a task from a sub-project's .vscode/tasks.json via terminal.
+   * Execute a task from a sub-project's .vscode/tasks.json.
    * VS Code's fetchTasks() only discovers root-level tasks, so sub-project
-   * tasks need to be run by reading the tasks.json and executing the command directly.
+   * tasks are rebuilt here and invoked through executeTask(). Rebuilding a
+   * Task instead of typing a joined command line into a terminal is what makes
+   * `${...}` references and paths containing spaces work: VS Code quotes each
+   * argument for the active shell, and process args stay a real array.
    */
   private async runSubProjectTask(
     taskId: string,
     name: string,
-    cwd: string,
+    projectDir: string,
     relativeDir = "",
   ): Promise<void> {
-    const tasksJsonPath = path.join(cwd, ".vscode", "tasks.json");
+    const tasksJsonPath = path.join(projectDir, ".vscode", "tasks.json");
     if (!fs.existsSync(tasksJsonPath)) {
       vscode.window.showWarningMessage(
         vscode.l10n.t("Task '{0}' not found.", name)
@@ -1001,6 +1023,13 @@ export class TaskService {
         return;
       }
 
+      // VS Code only loads root-level tasks.json, so a sub-project file is
+      // written for the case where its own directory IS the workspace folder:
+      // `${workspaceFolder}` must resolve to projectDir, not the outer root.
+      const variables: TaskVariables = { workspaceFolder: projectDir, cwd: projectDir };
+      let taskCwd = this.resolveTaskCwd(taskDef, projectDir, variables);
+      variables.cwd = taskCwd;
+
       // Resolve the command to execute
       let command: string;
       let runLabel = name;
@@ -1008,24 +1037,22 @@ export class TaskService {
         // npm tasks should run from the project directory containing package.json
         // If taskDef.path is set, cwd is relative to the workspace folder
         if (taskDef.path) {
-          cwd = path.join(cwd, taskDef.path);
+          taskCwd = path.resolve(
+            projectDir,
+            this.resolveTaskVariables(String(taskDef.path), variables),
+          );
         }
         // Detect from the project dir — vscode-sourced tasks hardcode "npm" in
         // parseVscodeTasks, so the scan-time map is unreliable here.
-        const pm = this.detectPackageManager(cwd);
+        const pm = this.detectPackageManager(taskCwd);
         const scriptName = taskDef.script || taskDef.label;
         command = pm === "npm" ? `npm run ${scriptName}`
           : pm === "pnpm" ? `pnpm run ${scriptName}`
           : pm === "yarn" ? `yarn ${scriptName}`
           : `bun run ${scriptName}`;
         runLabel = `${pm}: ${scriptName}`;
-      } else if (taskDef.type === "shell" || taskDef.type === "process") {
-        command = taskDef.command || "";
-        if (taskDef.args && Array.isArray(taskDef.args)) {
-          command += " " + taskDef.args.join(" ");
-        }
       } else {
-        command = taskDef.command || "";
+        command = this.resolveTaskVariables(String(taskDef.command ?? ""), variables);
       }
 
       if (!command) {
@@ -1035,23 +1062,169 @@ export class TaskService {
         return;
       }
 
-      const terminalName = this.buildTerminalName(relativeDir, runLabel);
-      const terminal = vscode.window.createTerminal({
-        name: terminalName,
-        cwd,
-      });
-      terminal.show(true);
-      terminal.sendText(command);
+      // npm scripts keep running in a terminal: package-manager binaries are
+      // shell shims (npm.cmd on Windows) whose output is meant to be watched.
+      if (taskDef.type === "npm") {
+        const terminalName = this.buildTerminalName(relativeDir, runLabel);
+        const terminal = vscode.window.createTerminal({
+          name: terminalName,
+          cwd: taskCwd,
+        });
+        terminal.show(true);
+        terminal.sendText(command);
 
-      this.trackTerminal(taskId, terminal, {
-        terminalName,
-        cwd,
-      });
+        this.trackTerminal(taskId, terminal, {
+          terminalName,
+          cwd: taskCwd,
+        });
+        return;
+      }
+
+      const args = Array.isArray(taskDef.args)
+        ? taskDef.args.map((arg: unknown) => this.resolveTaskVariables(String(arg), variables))
+        : [];
+      const options = this.buildExecutionOptions(taskDef, taskCwd, variables);
+      const execution = taskDef.type === "process"
+        ? new vscode.ProcessExecution(command, args, { cwd: options.cwd, env: options.env })
+        : args.length > 0
+          ? new vscode.ShellExecution(command, args, {
+            cwd: options.cwd,
+            env: options.env,
+            executable: options.executable,
+            shellArgs: options.shellArgs,
+          })
+          // Shell tasks may put the whole command line in `command`; the
+          // single-string overload hands it to the shell verbatim.
+          : new vscode.ShellExecution(command, {
+            cwd: options.cwd,
+            env: options.env,
+            executable: options.executable,
+            shellArgs: options.shellArgs,
+          });
+
+      const scope = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(projectDir))
+        ?? vscode.TaskScope.Workspace;
+      const task = new vscode.Task(
+        { type: String(taskDef.type ?? "shell"), label: name },
+        scope,
+        name,
+        "Task Atlas",
+        execution,
+      );
+
+      try {
+        const started = await vscode.tasks.executeTask(task);
+        this.trackExecution(taskId, started, name);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        vscode.window.showWarningMessage(
+          vscode.l10n.t("Failed to run task '{0}': {1}", name, message)
+        );
+      }
     } catch {
       vscode.window.showWarningMessage(
         vscode.l10n.t("Task '{0}' not found.", name)
       );
     }
+  }
+
+  /**
+   * Resolve `options.cwd` of a task definition. Relative values are resolved
+   * against the directory owning tasks.json, matching VS Code semantics.
+   */
+  private resolveTaskCwd(
+    taskDef: any,
+    projectDir: string,
+    variables: TaskVariables,
+  ): string {
+    const raw = typeof taskDef.options?.cwd === "string" ? taskDef.options.cwd : "";
+    if (!raw) {
+      return projectDir;
+    }
+    const resolved = this.resolveTaskVariables(raw, variables);
+    return path.isAbsolute(resolved) ? resolved : path.resolve(projectDir, resolved);
+  }
+
+  /**
+   * Execution options shared by ProcessExecution and ShellExecution.
+   * `options.env`, `options.shell.executable` and `options.shell.args` are
+   * carried over from the task definition.
+   */
+  private buildExecutionOptions(
+    taskDef: any,
+    cwd: string,
+    variables: TaskVariables,
+  ): TaskExecutionOptions {
+    const options: TaskExecutionOptions = { cwd };
+
+    const env = taskDef.options?.env;
+    if (env && typeof env === "object") {
+      const resolvedEnv: { [key: string]: string } = {};
+      for (const [key, value] of Object.entries(env)) {
+        if (typeof value === "string") {
+          resolvedEnv[key] = this.resolveTaskVariables(value, variables);
+        }
+      }
+      if (Object.keys(resolvedEnv).length > 0) {
+        options.env = resolvedEnv;
+      }
+    }
+
+    const shell = taskDef.options?.shell;
+    const executable = typeof shell === "string"
+      ? shell
+      : typeof shell?.executable === "string"
+        ? shell.executable
+        : "";
+    if (executable) {
+      options.executable = this.resolveTaskVariables(executable, variables);
+      if (Array.isArray(shell?.args)) {
+        options.shellArgs = shell.args.map(
+          (arg: unknown) => this.resolveTaskVariables(String(arg), variables),
+        );
+      }
+    }
+
+    return options;
+  }
+
+  /**
+   * Substitute `${...}` references the way VS Code does for tasks.
+   * Editor-bound and prompt variables (`${file}`, `${input:...}`) have no
+   * meaning for a background task, so they are left untouched.
+   */
+  private resolveTaskVariables(value: string, variables: TaskVariables): string {
+    return value.replace(/\$\{([^{}]+)\}/g, (match, expression: string) => {
+      const separator = expression.indexOf(":");
+      const name = separator < 0 ? expression : expression.slice(0, separator);
+      const argument = separator < 0 ? "" : expression.slice(separator + 1);
+
+      switch (name) {
+        case "workspaceFolder":
+        case "workspaceRoot":
+          return variables.workspaceFolder;
+        case "workspaceFolderBasename":
+          return path.basename(variables.workspaceFolder);
+        case "cwd":
+          return variables.cwd;
+        case "userHome":
+          return os.homedir();
+        case "pathSeparator":
+          return path.sep;
+        case "execPath":
+          return process.execPath;
+        case "env":
+          return argument ? process.env[argument] ?? "" : match;
+        case "config": {
+          const configured = argument
+            ? vscode.workspace.getConfiguration().get<unknown>(argument)
+            : undefined;
+          return configured === undefined ? match : String(configured);
+        }
+        default:
+          return match;
+      }
+    });
   }
 
   private persistOrder(): void {

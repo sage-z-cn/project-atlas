@@ -74,6 +74,8 @@
   "Stop": "停止",
   "Re-run": "重新运行",
   "Task '{0}' is already running. Re-run it?": "任务 '{0}' 正在运行。要重新运行吗？",
+  "Task '{0}' not found.": "未找到任务 '{0}'。",
+  "Failed to run task '{0}': {1}": "运行任务 '{0}' 失败：{1}",
   "npm Scripts": "npm 脚本",
   "No open workspace": "未打开工作区",
   "Loading tasks...": "加载任务中...",
