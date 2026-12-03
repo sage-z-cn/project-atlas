@@ -4,6 +4,10 @@ All notable changes to the "project-atlas" extension will be documented in this 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+#### 1.37.2
+**新功能**
+- **Commit**: 合并拉取/推送弹窗为统一的同步仓库弹窗
+
 #### 1.37.1
 **新功能**
 - **Git**: 分支行悬停时在分支名后内联显示上游分支
