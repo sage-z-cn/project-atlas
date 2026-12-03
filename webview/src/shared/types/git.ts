@@ -164,7 +164,7 @@ export interface RepoStatus {
   upstream?: string | null;
   /**
    * Whether the repository has any configured remote (`git remote` non-empty).
-   * The push-all modal uses this to disable rows without a remote; a `null`
+   * The repo sync modal uses this to disable rows without a remote; a `null`
    * `upstream` alone does not mean "no remote" — it may be a freshly created
    * branch that has never been pushed.
    */

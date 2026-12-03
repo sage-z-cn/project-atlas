@@ -2443,128 +2443,174 @@ button.commit-dropdown-item:hover:not(:disabled) {
   padding-right: 2px;
 }
 
-/* ── Push-all-repos selection modal ─────────────────────────────────── */
-/* Outer frame: border + radius, no scroll. Master "Select All" stays pinned. */
-.push-all-panel {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border: 1px solid var(--vscode-menu-border, var(--border));
-  border-radius: 6px;
-  padding: 4px;
-  gap: 2px;
+/* 同步弹窗固定占视口一半高度，仓库列表撑满剩余空间；高度不随仓库数量跳动。 */
+.modal.modal-sync {
+  height: 50vh;
 }
 
-/* Scrollable repo rows only. */
-.push-all-list {
+/* 头部 / 说明 / 结果 / 按钮保持原高度，只有仓库列表参与伸缩。 */
+.modal.modal-sync > :not(.repo-sync) {
+  flex-shrink: 0;
+}
+
+/* ── Repo sync modal (pull / push selected repos) ────────────────────── */
+/* 不再套一层带边框的内面板：仓库行直接铺在 modal 卡片里，卡片内边距之外
+ * 的全部宽度都留给内容，窄宽度（窄侧边栏里的面板）下也能多显示一截。
+ * 容器只负责纵向排布，全选行固定，仓库行列表独立滚动。 */
+.repo-sync {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: min(320px, calc(100vh - 260px));
-  overflow-y: auto;
+  flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
 }
 
-.push-all-item {
+.repo-sync-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  /* 展开行后纵向滚动条出现会临时压缩可用宽度；禁掉横向滚动，避免闪出
+   * 一条横向滚动条（内容本身都做省略号处理，不需要横向滚动）。 */
+  overflow-x: hidden;
+  min-height: 0;
+  min-width: 0;
+}
+
+.repo-sync-item {
   display: flex;
   flex-direction: column;
   border-radius: 4px;
   min-width: 0;
 }
 
-/* 无远程跟踪分支：整行弱化，复选框已 disabled。 */
-.push-all-item-disabled {
+/* 无远程：整行弱化，复选框已 disabled。 */
+.repo-sync-item-disabled {
   opacity: 0.45;
 }
 
-.push-all-item-disabled .push-all-row:hover {
+.repo-sync-item-disabled .repo-sync-row:hover {
   background: transparent;
 }
 
-.push-all-row {
+.repo-sync-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 6px;
+  padding: 4px 2px;
   border-radius: 4px;
   font-size: 12px;
   line-height: 1.4;
   user-select: none;
 }
 
-/* 仓库行固定两行：第一行 复选框 / 仓库名 / 计数 / 展开，第二行分支信息。
- * 名称是主信息，独占可伸缩列，分支换行后不再与名称抢宽度，窄弹窗下
- * 也不会把名称挤没。展开列固定 18px，保证无展开按钮的行计数右边界
- * 与有按钮的行一致；纵向内边距相应收紧，控制两行带来的高度增长。 */
-.push-all-row-repo {
+/* 仓库行固定两行：第一行 复选框 / 仓库名 / ↑↓ 计数 / 展开，第二行分支信息。
+ * 名称是主信息，独占可伸缩列，分支换行后不再与名称抢宽度，窄弹窗下也不会
+ * 把名称挤没。展开列固定 18px，保证无展开按钮的行计数右边界与有按钮的行
+ * 一致。分支整行从名称列起排（跳过复选框列），与仓库名左对齐。 */
+.repo-sync-row-repo {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto 18px;
   grid-template-areas:
-    "check name ahead expand"
+    "check name counts expand"
     ". branch branch branch";
   align-items: center;
   column-gap: 8px;
   row-gap: 1px;
-  padding: 4px 6px;
+  padding: 4px 2px;
+  min-width: 0;
 }
 
-.push-all-row-repo > input[type="checkbox"] {
+.repo-sync-row-repo > input[type="checkbox"] {
   grid-area: check;
 }
 
-.push-all-row-repo > .push-all-name {
+.repo-sync-row-repo > .repo-sync-name {
   grid-area: name;
 }
 
-.push-all-row-repo > .push-all-branch {
+.repo-sync-row-repo > .repo-sync-counts {
+  grid-area: counts;
+}
+
+.repo-sync-row-repo > .repo-sync-branch {
   grid-area: branch;
 }
 
-.push-all-row-repo > .push-all-ahead {
-  grid-area: ahead;
-}
-
-.push-all-row-repo > .push-all-expand {
+.repo-sync-row-repo > .repo-sync-expand {
   grid-area: expand;
 }
 
-.push-all-row:hover {
+.repo-sync-row:hover {
   background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.04));
 }
 
-/* Master "Select All" row is a <label>; keep the whole row clickable. */
-.push-all-row-master {
+/* 全选行是 <label>，整行可点；与仓库行靠字重和留白区分，不加分隔线与
+ * hover 底色，避免在小宽度下多出一道横线抢视觉。 */
+.repo-sync-row-master {
   cursor: pointer;
-  border-bottom: 1px solid var(--vscode-menu-border, var(--border));
-  border-radius: 4px;
-  padding-bottom: 7px;
+  padding-bottom: 6px;
   font-weight: 600;
   flex-shrink: 0;
 }
 
+.repo-sync-row-master:hover {
+  background: transparent;
+}
+
 /* 全选行仍是单行 flex，名称独占剩余宽度。 */
-.push-all-row-master .push-all-name {
+.repo-sync-row-master .repo-sync-name {
   flex: 1;
 }
 
-.push-all-row input[type="checkbox"] {
+.repo-sync-row input[type="checkbox"] {
   margin: 0;
   flex-shrink: 0;
 }
 
-.push-all-name {
+.repo-sync-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* ↑ 待推送 / ↓ 待拉取计数并排，右对齐后固定右边界。 */
+.repo-sync-counts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.repo-sync-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  min-width: 2.2em;
+  text-align: right;
+}
+
+.repo-sync-count-ahead {
+  color: var(--vscode-charts-green, #89d185);
+}
+
+.repo-sync-count-behind {
+  color: var(--vscode-charts-blue, #75beff);
+}
+
+.repo-sync-count-zero {
+  opacity: 0.45;
+  color: inherit;
+}
+
 /* 分支信息：宽度受限于所在网格列（第二行整段），省略号下沉到叶子节点
  * 才真正生效——写在 flex 容器上的 text-overflow 对 flex item 无效。
  * 两端都不 grow，否则远程段会撑满整行把箭头推到最右侧；只在超宽时
  * 按 shrink 系数收缩，远程段优先被截断。 */
-.push-all-branch {
+.repo-sync-branch {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -2575,42 +2621,28 @@ button.commit-dropdown-item:hover:not(:disabled) {
   font-family: var(--vscode-editor-font-family, monospace);
 }
 
-.push-all-branch > * {
+.repo-sync-branch > * {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.push-all-branch-local {
+.repo-sync-branch-local {
   flex: 0 1 auto;
 }
 
-.push-all-branch-arrow {
+.repo-sync-branch-arrow {
   flex: 0 0 auto;
   opacity: 0.7;
 }
 
-.push-all-upstream {
+.repo-sync-upstream {
   flex: 0 2 auto;
   opacity: 0.9;
 }
 
-.push-all-ahead {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--vscode-charts-green, #89d185);
-  font-variant-numeric: tabular-nums;
-  min-width: 2.2em;
-  text-align: right;
-}
-
-.push-all-ahead-zero {
-  opacity: 0.45;
-  color: inherit;
-}
-
-.push-all-expand {
+.repo-sync-expand {
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -2626,78 +2658,92 @@ button.commit-dropdown-item:hover:not(:disabled) {
   cursor: pointer;
 }
 
-.push-all-expand:hover {
+.repo-sync-expand:hover {
   opacity: 1;
   background: var(--vscode-toolbar-hoverBackground, rgba(255, 255, 255, 0.08));
 }
 
-.push-all-expand svg {
+.repo-sync-expand svg {
   font-size: 14px;
   transition: transform 0.12s ease;
 }
 
-.push-all-expand.open svg {
+.repo-sync-expand.open svg {
   transform: rotate(90deg);
 }
 
-.push-all-expand:disabled {
+.repo-sync-expand:disabled {
   opacity: 0.3;
   cursor: default;
 }
 
-.push-all-commits {
-  margin: 0 6px 6px 30px;
-  padding: 4px 6px;
-  border-radius: 4px;
-  background: var(--vscode-list-inactiveSelectionBackground, rgba(255, 255, 255, 0.04));
+/* 展开区在仓库行网格内跨全部列；引导线右移到复选框列中心（8px），看起来
+ * 像从复选框下方垂下来的连接线，而不是行左边的又一条边界。文字仍内缩到
+ * 仓库名列：8px + 1px 线 + 15px = 24px（16px 复选框 + 8px 列间距）。 */
+.repo-sync-row-repo > .repo-sync-commits {
+  grid-column: 1 / -1;
+  margin: 2px 0 0 8px;
+  padding: 1px 0 3px 15px;
+  border-left: 1px solid var(--vscode-tree-indentGuidesStroke, rgba(128, 128, 128, 0.35));
+  min-width: 0;
 }
 
-.push-all-commits-msg {
+.repo-sync-commits-msg {
   font-size: 11px;
-  opacity: 0.55;
-  padding: 4px 2px;
+  opacity: 0.5;
+  padding: 2px 0;
 }
 
-.push-all-commit-list {
+.repo-sync-commit-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   max-height: 140px;
   overflow-y: auto;
 }
 
-.push-all-commit-item {
+.repo-sync-commit-item {
   display: flex;
   align-items: baseline;
+  gap: 6px;
   font-size: 11px;
-  line-height: 1.45;
-  padding: 1px 2px;
+  line-height: 1.5;
+  min-width: 0;
 }
 
-.push-all-commit-subject {
+.repo-sync-commit-hash {
+  flex-shrink: 0;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 10px;
+  opacity: 0.45;
+}
+
+.repo-sync-commit-subject {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  opacity: 0.8;
 }
 
-.push-all-meta {
+.repo-sync-meta {
   flex-shrink: 0;
   font-size: 11px;
   opacity: 0.55;
 }
 
-.push-all-empty {
+.repo-sync-empty {
   padding: 16px;
   text-align: center;
   font-size: 12px;
   opacity: 0.55;
 }
 
-.push-all-result {
+.repo-sync-result {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -2710,15 +2756,14 @@ button.commit-dropdown-item:hover:not(:disabled) {
   background: var(--vscode-editor-inactiveSelectionBackground, rgba(255, 255, 255, 0.03));
 }
 
-.push-all-result-line {
+.repo-sync-result-line {
   word-break: break-word;
 }
 
-.push-all-result-skipped {
+.repo-sync-result-skipped {
   opacity: 0.7;
 }
 
-.push-all-result-failed {
+.repo-sync-result-failed {
   color: var(--vscode-errorForeground, #f48771);
 }
-

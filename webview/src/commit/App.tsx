@@ -14,8 +14,7 @@ import { StashPromptModal } from "./components/StashPromptModal";
 import { GitConfirmDialog } from "./components/GitConfirmDialog";
 import { StageConfirmDialog } from "./components/StageConfirmDialog";
 import { PushRejectedDialog } from "../shared/components/PushRejectedDialog";
-import { PushAllReposModal } from "./components/PushAllReposModal";
-import { PullAllReposModal } from "./components/PullAllReposModal";
+import { SyncReposModal } from "./components/SyncReposModal";
 import { MessageBanner } from "./components/MessageBanner";
 import CommitIcon from "~icons/codicon/git-commit";
 import StashIcon from "~icons/codicon/archive";
@@ -698,9 +697,8 @@ export function CommitApp() {
       <StageConfirmDialog />
       {/* push 被拒弹窗：跳过推送确认的推送被拒时弹出 Rebase/Merge 选择。 */}
       <PushRejectedModal />
-      {/* 多仓库拉取/推送勾选弹窗：由 view/title 命令广播对应事件打开。 */}
-      <PullAllReposModal />
-      <PushAllReposModal />
+      {/* 多仓库拉取/推送勾选弹窗：由 view/title 命令广播事件打开。 */}
+      <SyncReposModal />
     </div>
   );
 }

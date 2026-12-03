@@ -283,7 +283,7 @@ export function registerRepoHandlers(ctx: GitHandlerContext): void {
   messageRouter.handle("refreshAllRepos", () => refreshAllReposImpl(ctx));
 
   // 逐仓库 pull 当前分支（--autostash），返回 { pulled, skipped, failed }。
-  // repoPaths 缺省 = 全部；弹窗确认后只拉选中仓库。
+  // repoPaths 缺省 = 全部；同步弹窗点击「拉取」后只拉选中仓库。
   messageRouter.handle("pullAllRepos", (params) => {
     const repoPaths = Array.isArray(params?.repoPaths)
       ? (params.repoPaths as string[]).filter((p) => typeof p === "string")
@@ -292,8 +292,8 @@ export function registerRepoHandlers(ctx: GitHandlerContext): void {
   });
 
   // 串行推送选中仓库（缺省 = 全部）的当前分支。view/title 命令只负责
-  // 广播 showPushAllReposDialog 打开 commit 面板勾选弹窗，实际推送由
-  // 弹窗确认后经本 handler 执行。
+  // 广播 showSyncReposDialog 打开 commit 面板勾选弹窗，实际推送由弹窗
+  // 点击「推送」后经本 handler 执行。
   messageRouter.handle("pushAllRepos", (params) => {
     const repoPaths = Array.isArray(params?.repoPaths)
       ? (params.repoPaths as string[]).filter((p) => typeof p === "string")
@@ -432,8 +432,8 @@ export interface PullAllReposResult {
 
 /**
  * Core implementation of the multi-repo "pull all" operation, shared by the
- * `pullAllRepos` webview handler and the `git-atlas.pullAllRepos` view/title
- * command. Pulls the current branch (--autostash) of every repo, strictly
+ * `pullAllRepos` webview handler and the `git-atlas.syncRepos` view/title
+ * dialog. Pulls the current branch (--autostash) of every repo, strictly
  * serially: concurrent pulls would spawn a batch of git processes at once,
  * contend for the network / trip remote rate limits, and make it harder to
  * attribute failures to a single repo.
@@ -534,10 +534,9 @@ let pushAllInProgress = false;
 
 /**
  * Core implementation of the multi-repo "push selected" operation, shared by
- * the `pushAllRepos` webview handler (commit-panel selection dialog) and any
- * future command-layer entry. Pushes the current branch of each selected repo
- * (default: every repo in the registry), strictly serially for the same
- * reasons as pullAllReposImpl.
+ * the `pushAllRepos` webview handler (sync dialog "push" action). Pushes the
+ * current branch of each selected repo (default: every repo in the registry),
+ * strictly serially for the same reasons as pullAllReposImpl.
  *
  * Unlike pull, push does not require an upstream: GitService.push always
  * uses an explicit `branch:branch` refspec, so a first-time push of a local

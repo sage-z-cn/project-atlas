@@ -219,9 +219,8 @@ export type EventType =
   | "focusCommit"
   // commit 面板内部 tab 切换（git-atlas.newVersion 命令 → newVersion tab）
   | "switchTab"
-  // 打开 commit 面板「拉取/推送仓库」勾选弹窗（view/title 命令）
-  | "showPullAllReposDialog"
-  | "showPushAllReposDialog"
+  // 打开 commit 面板「同步仓库（拉取 / 推送）」勾选弹窗（view/title 命令）
+  | "showSyncReposDialog"
   // Gitee token 写入/清除（release tab 内的 prompt 或命令面板命令）→
   // 已打开的 webview 据此刷新 release targets 的认证状态
   | "giteeTokenChanged";

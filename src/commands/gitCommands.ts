@@ -300,13 +300,10 @@ export function registerGitCommands(
         );
       }
     }),
-    // 打开 commit 面板的「拉取/推送仓库」勾选弹窗。命令本身不执行网络
-    // 操作，确认后由 webview 调用 pullAllRepos / pushAllRepos handler。
-    vscode.commands.registerCommand("git-atlas.pullAllRepos", () => {
-      ctx.messageRouter.broadcastEvent("showPullAllReposDialog", {});
-    }),
-    vscode.commands.registerCommand("git-atlas.pushAllRepos", () => {
-      ctx.messageRouter.broadcastEvent("showPushAllReposDialog", {});
+    // 打开 commit 面板的「同步仓库（拉取 / 推送）」勾选弹窗。命令本身不执行
+    // 网络操作，确认后由 webview 调用 pullAllRepos / pushAllRepos handler。
+    vscode.commands.registerCommand("git-atlas.syncRepos", () => {
+      ctx.messageRouter.broadcastEvent("showSyncReposDialog", {});
     }),
     // Toggle side-by-side ↔ unified (inline) for the built-in Diff Editor.
     // Covers diffs opened from VSCode SCM Changes and from the extension's
