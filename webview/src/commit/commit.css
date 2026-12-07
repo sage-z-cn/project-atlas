@@ -2443,12 +2443,12 @@ button.commit-dropdown-item:hover:not(:disabled) {
   padding-right: 2px;
 }
 
-/* 同步弹窗固定占视口一半高度，仓库列表撑满剩余空间；高度不随仓库数量跳动。 */
+/* 同步弹窗高度随内容自适应，上限为视口的 70%；超出上限后仓库列表在内部滚动。 */
 .modal.modal-sync {
-  height: 50vh;
+  max-height: 70vh;
 }
 
-/* 头部 / 说明 / 结果 / 按钮保持原高度，只有仓库列表参与伸缩。 */
+/* 头部 / 说明 / 结果 / 按钮不参与收缩，到达高度上限时只有仓库列表让位并滚动。 */
 .modal.modal-sync > :not(.repo-sync) {
   flex-shrink: 0;
 }

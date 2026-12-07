@@ -52,9 +52,10 @@ const DEEP_SCAN_TIMEOUT_MS = 120_000;
  * Only one action may run at a time: both buttons disable while either request
  * is in flight, so a deep scan and a `git init` never race.
  *
- * Deep scans can also be started from the view/title command, so the scanning
- * state is driven by the host's `repoScanStateChanged` event rather than by
- * the button's request alone. Either entry point produces the same animation.
+ * Deep scans can also be started from the Command Palette command, so the
+ * scanning state is driven by the host's `repoScanStateChanged` event rather
+ * than by the button's request alone. Either entry point produces the same
+ * animation.
  *
  * Note: events in this webview are dispatched as raw strings (see
  * Bridge.onEvent) — there is no formal EventType union, consistent with the
@@ -92,7 +93,7 @@ export function EmptyRepoState() {
       setScanning(false);
       // A locally started scan settles its result from the request response,
       // which lands right after this event; only scans started elsewhere
-      // (view/title command) need the event itself to report the outcome.
+      // (Command Palette) need the event itself to report the outcome.
       if (state.found === 0 && !ownScanPending.current) setScanEmpty(true);
     });
   }, []);

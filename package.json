@@ -644,16 +644,6 @@
           "command": "git-atlas.syncRepos",
           "when": "view == git-atlas.commitPanel && gitAtlas.multiRepo",
           "group": "navigation@2"
-        },
-        {
-          "command": "git-atlas.deepScanRepos",
-          "when": "view == git-atlas.gitLog",
-          "group": "navigation@6"
-        },
-        {
-          "command": "git-atlas.deepScanRepos",
-          "when": "view == git-atlas.commitPanel",
-          "group": "navigation@3"
         }
       ],
       "view/item/context": [

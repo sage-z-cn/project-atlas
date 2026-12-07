@@ -7,17 +7,21 @@ import { ModalOverlay } from "../../shared/components/Modal";
 import CloseIcon from "~icons/codicon/close";
 import ChevronRightIcon from "~icons/codicon/chevron-right";
 
-// ── Repo sync modal (pull / push) ────────────────────────────────────────────
+// ── Repo sync modal (pull / push / sync) ─────────────────────────────────────
 // 打开入口：VSCode view/title 命令 git-atlas.syncRepos → 后端广播
-// showSyncReposDialog → 本组件挂载。勾选仓库后由底部「拉取 / 推送」决定动作，
-// 两者共用同一份勾选与同一张仓库表：每行显示当前分支、↑待推送、↓待拉取计数，
-// 推送侧可展开懒加载待推送提交。
+// showSyncReposDialog → 本组件挂载。勾选仓库后由底部「拉取 / 推送 / 同步」
+// 决定动作，三者共用同一份勾选与同一张仓库表：每行显示当前分支、↑待推送、
+// ↓待拉取计数，推送侧可展开懒加载待推送提交。
+// 「同步」= 先拉取再推送：拉取失败的仓库不再推送，避免同一仓库叠出两条
+// 失败提示；拉取被跳过的仓库（如分支尚未设置上游）仍会尝试推送。
 // 禁选 = 无远程（hasRemote false，pull/push 都无从执行）；默认勾选 = 任一方向
 // 有未同步提交（ahead > 0 或 behind > 0）的仓库。
 // 拉取/推送期间弹窗可以关闭：请求继续在后台串行执行，结束后由后端广播
 // gitStateChanged 刷新徽章，弹窗不再弹出任何提示。
 
-type SyncAction = "pull" | "push";
+/** 底部三个动作；sync 依次执行 pull、push 两个步骤。 */
+type SyncStep = "pull" | "push";
+type SyncAction = SyncStep | "sync";
 
 interface RepoFailure {
   repoPath: string;
@@ -25,12 +29,23 @@ interface RepoFailure {
   error: string;
 }
 
-/** 一次批次的结果；done 按动作分别是已拉取 / 已推送的仓库路径。 */
+/** pullAllRepos / pushAllRepos 的响应：成功列表按步骤分别是 pulled / pushed。 */
+interface StepResponse {
+  pulled?: string[];
+  pushed?: string[];
+  skipped?: string[];
+  failed?: RepoFailure[];
+}
+
+/** 一次批次的结果；pulled / pushed / skipped 均为仓库路径。 */
 interface SyncResult {
-  action: SyncAction;
-  done: string[];
+  pulled: string[];
+  pushed: string[];
+  /** 所有步骤都未处理的仓库（无远程 / detached HEAD）。 */
   skipped: string[];
-  failed: RepoFailure[];
+  /** 拉取步骤失败的仓库；同步批次中这些仓库不再推送。 */
+  pullFailed: RepoFailure[];
+  pushFailed: RepoFailure[];
 }
 
 /** 展开区缓存：undefined = 未加载；null = 加载失败；Commit[] = 已加载。 */
@@ -202,45 +217,59 @@ export function SyncReposModal() {
     [aheadCommits, loadingAhead, repoStatuses],
   );
 
-  /** 执行一批拉取 / 推送；弹窗关闭后仍会跑完，只是不再展示结果。 */
+  /** 执行一批拉取 / 推送 / 同步；弹窗关闭后仍会跑完，只是不再展示结果。 */
   const run = useCallback(
     async (action: SyncAction) => {
       if (selected.size === 0 || running) return;
       const session = sessionRef.current;
       /** 结果只回填到发起本批次的、且仍打开着的弹窗会话。 */
       const stillMine = () => openRef.current && sessionRef.current === session;
+      const steps: SyncStep[] = action === "sync" ? ["pull", "push"] : [action];
       setRunning(action);
       setResult(null);
       try {
-        const res = (await bridge.request(
-          action === "pull" ? "pullAllRepos" : "pushAllRepos",
-          { repoPaths: Array.from(selected) },
-          // 串行处理多个仓库，网络耗时不可预估。
-          { timeout: 120_000 },
-        )) as {
-          pulled?: string[];
-          pushed?: string[];
-          skipped?: string[];
-          failed?: RepoFailure[];
-        } | null;
-        if (stillMine()) {
-          setResult({
-            action,
-            done: (action === "pull" ? res?.pulled : res?.pushed) ?? [],
-            skipped: res?.skipped ?? [],
-            failed: res?.failed ?? [],
-          });
+        const outcome: SyncResult = {
+          pulled: [],
+          pushed: [],
+          // 与每个步骤的 skipped 依次取交集，留下所有步骤都没处理的仓库。
+          skipped: Array.from(selected),
+          pullFailed: [],
+          pushFailed: [],
+        };
+        // 每个步骤只处理上一步没有失败的仓库。
+        let pending = new Set(selected);
+        for (const step of steps) {
+          let res: StepResponse | null;
+          try {
+            res = (await bridge.request(
+              step === "pull" ? "pullAllRepos" : "pushAllRepos",
+              { repoPaths: Array.from(pending) },
+              // 串行处理多个仓库，网络耗时不可预估。
+              { timeout: 120_000 },
+            )) as StepResponse | null;
+          } catch (err) {
+            // 请求本身失败（如超时）时各仓库状态未知，终止后续步骤。
+            const msg = err instanceof Error ? err.message : String(err);
+            outcome[step === "pull" ? "pullFailed" : "pushFailed"] = [
+              { repoPath: "", name: "", error: msg },
+            ];
+            break;
+          }
+          const failed = res?.failed ?? [];
+          if (step === "pull") {
+            outcome.pulled = res?.pulled ?? [];
+            outcome.pullFailed = failed;
+          } else {
+            outcome.pushed = res?.pushed ?? [];
+            outcome.pushFailed = failed;
+          }
+          const skipped = res?.skipped ?? [];
+          outcome.skipped = outcome.skipped.filter((p) => skipped.includes(p));
+          pending = new Set(
+            [...pending].filter((p) => !failed.some((f) => f.repoPath === p)),
+          );
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (stillMine()) {
-          setResult({
-            action,
-            done: [],
-            skipped: [],
-            failed: [{ repoPath: "", name: "", error: msg }],
-          });
-        }
+        if (stillMine()) setResult(outcome);
       } finally {
         setRunning(null);
         // 批次后 ahead / behind 与徽章都会过期：清空展开缓存并刷新状态。
@@ -262,6 +291,9 @@ export function SyncReposModal() {
   const busy = running !== null;
   const nameOf = (path: string) =>
     repos.find((r) => r.path === path)?.name ?? path;
+  /** 失败明细：有仓库名时为「仓库名: 错误」，请求级错误（无仓库名）只显示错误。 */
+  const failureText = (list: RepoFailure[]) =>
+    list.map((f) => (f.name ? `${f.name}: ${f.error}` : f.error)).join("; ");
 
   return (
     <ModalOverlay
@@ -451,11 +483,14 @@ export function SyncReposModal() {
 
       {result && (
         <div className="repo-sync-result" role="status">
-          {result.done.length > 0 && (
+          {result.pulled.length > 0 && (
             <div className="repo-sync-result-line">
-              {result.action === "pull"
-                ? t("Pulled: {0}", result.done.map(nameOf).join(", "))
-                : t("Pushed: {0}", result.done.map(nameOf).join(", "))}
+              {t("Pulled: {0}", result.pulled.map(nameOf).join(", "))}
+            </div>
+          )}
+          {result.pushed.length > 0 && (
+            <div className="repo-sync-result-line">
+              {t("Pushed: {0}", result.pushed.map(nameOf).join(", "))}
             </div>
           )}
           {result.skipped.length > 0 && (
@@ -466,12 +501,14 @@ export function SyncReposModal() {
               )}
             </div>
           )}
-          {result.failed.length > 0 && (
+          {result.pullFailed.length > 0 && (
             <div className="repo-sync-result-line repo-sync-result-failed">
-              {t(
-                "Failed: {0}",
-                result.failed.map((f) => `${f.name}: ${f.error}`).join("; "),
-              )}
+              {t("Failed to pull: {0}", failureText(result.pullFailed))}
+            </div>
+          )}
+          {result.pushFailed.length > 0 && (
+            <div className="repo-sync-result-line repo-sync-result-failed">
+              {t("Failed to push: {0}", failureText(result.pushFailed))}
             </div>
           )}
         </div>
@@ -479,9 +516,6 @@ export function SyncReposModal() {
 
       <div className="new-version-prompt-actions">
         <span className="new-version-prompt-spacer" />
-        <button type="button" className="btn btn-secondary" onClick={close}>
-          {t("Cancel")}
-        </button>
         <button
           type="button"
           className="btn btn-secondary"
@@ -492,11 +526,19 @@ export function SyncReposModal() {
         </button>
         <button
           type="button"
-          className="btn btn-primary"
+          className="btn btn-secondary"
           onClick={() => void run("push")}
           disabled={busy || selected.size === 0}
         >
           {running === "push" ? t("Pushing...") : t("Push")}
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => void run("sync")}
+          disabled={busy || selected.size === 0}
+        >
+          {running === "sync" ? t("Syncing...") : t("Sync")}
         </button>
       </div>
     </ModalOverlay>
