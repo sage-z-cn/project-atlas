@@ -4,6 +4,13 @@ All notable changes to the "project-atlas" extension will be documented in this 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+#### 1.38.0
+**新功能**
+- **Commit**: 同步弹窗新增拉取后推送的同步操作
+
+**Bug 修复**
+- **Git**: 修复未 fetch 时无法设置上游分支的问题，并将确认提示改为 webview 内部确认弹窗
+
 #### 1.37.2
 **新功能**
 - **Commit**: 合并拉取/推送弹窗为统一的同步仓库弹窗
