@@ -964,6 +964,9 @@ export class GitService {
     const slashIdx = remoteBranch.indexOf("/");
     const remote = remoteBranch.substring(0, slashIdx);
     const branch = remoteBranch.substring(slashIdx + 1);
+    if (slashIdx === -1 || !branch) {
+      throw new Error(`Invalid remote branch name: ${remoteBranch}`);
+    }
     try {
       await this.execGit(["push", remote, "--delete", branch]);
     } catch (err) {
@@ -971,12 +974,20 @@ export class GitService {
       // (remote branch no longer exists) is already satisfied. git exits
       // non-zero with "remote ref does not exist" in stderr in that case.
       const msg = err instanceof Error ? err.message : String(err);
-      if (/remote ref does not exist/i.test(msg)) {
-        // Fall through to cache invalidation / success.
-      } else {
+      if (!/remote ref does not exist/i.test(msg)) {
         throw err;
       }
     }
+    // `git push --delete` 只在远端确实存在该分支时才会顺带清掉本地
+    // refs/remotes/<remote>/<branch>。远端分支已被别人删掉（或从未在这台机器
+    // 上同步过）时，push 走的是上面那条幂等分支，本地跟踪引用会残留 ——
+    // 分支树继续显示这个远端分支，用户点「删除」后看起来毫无反应。这里显式
+    // 删除本地跟踪引用；它不存在时 update-ref 失败，忽略即可。
+    await this.execGit([
+      "update-ref",
+      "-d",
+      `refs/remotes/${remote}/${branch}`,
+    ]).catch(() => "");
     this.invalidateCache();
   }
 

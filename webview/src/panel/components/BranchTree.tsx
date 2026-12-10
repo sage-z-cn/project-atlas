@@ -1048,7 +1048,7 @@ function TreeNodeView({
         depth={depth}
         ahead={branch.ahead}
         behind={branch.behind}
-        upstream={branch.isRemote ? undefined : branch.upstream}
+        upstream={branch.isRemote ? null : branch.upstream}
         tooltipText={tooltipText}
       />
     );
@@ -1293,11 +1293,11 @@ function BranchItem({
   behind?: number;
   /**
    * Configured upstream tracking branch shown inline while the row is hovered
-   * (e.g. `origin/cc-xc`). Undefined for remote branches and for local
-   * branches without a configured upstream — an explicit undefined means "no
-   * upstream" and renders the localized "No upstream" hint instead.
+   * (e.g. `origin/cc-xc`). `null` for remote branches — they have no upstream
+   * and the hint is hidden entirely. `undefined` is a local branch without a
+   * configured upstream and renders the localized "No upstream" hint.
    */
-  upstream?: string;
+  upstream?: string | null;
   /** Hover tooltip; defaults to the branch name. */
   tooltipText?: string;
 }) {
@@ -1342,7 +1342,7 @@ function BranchItem({
           {name}
         </span>
       </Tooltip>
-      {showUpstream && (
+      {showUpstream && upstream !== null && (
         <span
           className={`branch-upstream${upstream ? "" : " is-unset"}`}
           title={upstream ? t("Tracks {0}", upstream) : t("No upstream")}
@@ -1612,7 +1612,15 @@ function BranchContextMenu({
       if (st.filter.branch === branch.name) {
         st.setFilter({ branch: "" });
       }
-    } catch (_err) {
+    } catch (err) {
+      // 远端分支删除失败（受保护分支、权限、网络等）没有「强制删除」这条
+      // 退路，直接把 git 的报错显示出来。
+      if (branch.isRemote) {
+        usePanelStore
+          .getState()
+          .setPanelError(err instanceof Error ? err.message : String(err));
+        return;
+      }
       // If normal delete fails (unmerged), ask for force delete
       const forceConfirmed = await requestConfirm({
         title: t("Delete Branch"),
