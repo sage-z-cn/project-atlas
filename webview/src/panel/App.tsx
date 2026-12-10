@@ -2,6 +2,7 @@ import { Allotment, LayoutPriority, type AllotmentHandle } from "allotment";
 import { useCallback, useEffect, useRef, useState } from "react";
 import "allotment/dist/style.css";
 import { EmptyRepoState } from "../shared/components/EmptyRepoState";
+import { GlobalConfirmDialog } from "../shared/components/GlobalConfirmDialog";
 import { Tooltip } from "../shared/components/Tooltip";
 import "../shared/components/Tooltip.css";
 import { usePreventSelect } from "../shared/hooks/usePreventSelect";
@@ -591,6 +592,8 @@ export function PanelApp() {
           )}
         </div>
       </div>
+      {/* Webview-internal confirm dialog (delete branch / tag, reset, …). */}
+      <GlobalConfirmDialog />
     </div>
   );
 }

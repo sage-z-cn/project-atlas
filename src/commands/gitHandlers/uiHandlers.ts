@@ -2,8 +2,8 @@ import * as vscode from "vscode";
 import type { GitHandlerContext } from "../gitContext";
 
 /**
- * UI helper handlers: filesystem open, input/confirm/error/info dialogs,
- * clipboard, system-explorer reveal, and webview-only preference toggles.
+ * UI helper handlers: filesystem open, input/error/info dialogs, clipboard,
+ * system-explorer reveal, and webview-only preference toggles.
  *
  * Extracted from reference project extension.ts. None of these touch git, so
  * none use requireGit. The preference handlers (toggleFavorite /
@@ -76,17 +76,6 @@ export function registerUiHandlers(ctx: GitHandlerContext): void {
       placeHolder,
     });
     return { value: result ?? null };
-  });
-
-  messageRouter.handle("showConfirmMessage", async (params) => {
-    const message = params.message as string;
-    const confirmLabel = (params.confirmLabel as string) || "OK";
-    const result = await vscode.window.showWarningMessage(
-      message,
-      { modal: true },
-      confirmLabel,
-    );
-    return { confirmed: result === confirmLabel };
   });
 
   messageRouter.handle("showErrorNotification", async (params) => {

@@ -1,6 +1,16 @@
 import * as vscode from "vscode";
 import type { GitHandlerContext } from "../gitContext";
+import type { GitService } from "../../git/gitService";
 import { requireGit, withProgress } from "../gitContext";
+
+/**
+ * Flatten every configured remote's tracking branches into "remote/branch".
+ * Empty when the remotes have never been fetched (no refs/remotes entries).
+ */
+async function listRemoteBranches(gitService: GitService): Promise<string[]> {
+  const groups = await gitService.getRemoteBranches();
+  return groups.flatMap((g) => g.branches.map((b) => `${g.remote}/${b}`));
+}
 
 /**
  * Branch operation handlers (checkout / create / delete / rename / compare).
@@ -87,18 +97,27 @@ export function registerBranchHandlers(ctx: GitHandlerContext): void {
       }
 
       if (branchName && !remoteBranch) {
-        const groups = await gitService.getRemoteBranches();
-        const all = groups.flatMap((g) =>
-          g.branches.map((b) => `${g.remote}/${b}`),
-        );
+        let all = await listRemoteBranches(gitService);
         if (all.length === 0) {
-          void vscode.window.showWarningMessage(
-            vscode.l10n.t("No remote branches available"),
+          // 配了 remote 不等于有远程跟踪分支：`git branch --set-upstream-to`
+          // 要求 refs/remotes/<remote>/<branch> 真实存在，而新建/刚加的
+          // remote 在 fetch 之前一个都没有。此时先补一次 fetch 再重新枚举，
+          // 而不是直接报「没有可用的远程分支」（那会让用户以为 remote 没配上）。
+          // fetch 失败（网络/鉴权）向上抛，让界面显示真实原因。
+          await withProgress(ctx, async () => {
+            const remotes = await gitService.getRemotes();
+            for (const remote of remotes) {
+              await gitService.fetch(remote.name);
+            }
+          });
+          all = await listRemoteBranches(gitService);
+        }
+        if (all.length === 0) {
+          const message = vscode.l10n.t(
+            "No remote branches available. Fetch the remote and try again.",
           );
-          return {
-            success: false,
-            error: vscode.l10n.t("No remote branches available"),
-          };
+          void vscode.window.showWarningMessage(message);
+          return { success: false, error: message };
         }
         // Prefer a remote branch whose short name matches the local branch.
         const preferred = all.find((r) => {
@@ -226,25 +245,4 @@ export function registerBranchHandlers(ctx: GitHandlerContext): void {
       });
     }),
   );
-
-  // Modal confirmation: prompts the user before deleting the branch.
-  messageRouter.handle(
-    "deleteBranchPrompt",
-    requireGit(ctx, async (gitService, params) => {
-      const branchName = params.branchName as string;
-      if (!branchName) return { success: false };
-      const confirm = await vscode.window.showWarningMessage(
-        `Delete branch "${branchName}"?`,
-        { modal: true },
-        "Delete",
-      );
-      if (confirm !== "Delete") return { success: false };
-      return withProgress(ctx, async () => {
-        await gitService.deleteBranch(branchName);
-        messageRouter.broadcastEvent("gitStateChanged", { scope: "all" });
-        return { success: true };
-      });
-    }),
-  );
-
 }

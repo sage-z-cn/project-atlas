@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { bridge, bridgeWithProgress } from "../../shared/bridge";
 import { t } from "../../shared/i18n";
+import { requestConfirm } from "../../shared/store/confirm-store";
 import { usePanelStore } from "../../shared/store/panel-store";
 import type { Commit } from "../../shared/types/git";
 
@@ -239,15 +240,16 @@ export function CommitContextMenu({
       return;
     }
     const branchLabel = currentBranch || t("current branch");
-    const confirmed = (await bridge.request("showConfirmMessage", {
+    const confirmed = await requestConfirm({
+      title: t("Cherry-Pick"),
       message: t(
         "Cherry-pick {0} commits onto '{1}'?\n\nCommits are applied oldest first. A conflict stops the sequence.",
         selected.length,
         branchLabel,
       ),
       confirmLabel: t("Cherry-Pick"),
-    })) as { confirmed: boolean };
-    if (!confirmed.confirmed) return;
+    });
+    if (!confirmed) return;
 
     try {
       // Each commit is a separate git process; scale the timeout with the
@@ -316,11 +318,12 @@ export function CommitContextMenu({
 
   const handleResetHard = async () => {
     onClose();
-    const result = (await bridge.request("showConfirmMessage", {
+    const confirmed = await requestConfirm({
+      title: t("Reset"),
       message: t("Reset '{0}' to {1} (hard)? This will discard all uncommitted changes.", currentBranch, shortHash),
       confirmLabel: t("Reset"),
-    })) as { confirmed: boolean };
-    if (!result.confirmed) return;
+    });
+    if (!confirmed) return;
     try {
       await bridgeWithProgress("resetToCommit", {
         hash: commit.hash,
@@ -367,11 +370,12 @@ export function CommitContextMenu({
   const handleDropCommit = async () => {
     onClose();
     try {
-      const result = (await bridge.request("showConfirmMessage", {
+      const confirmed = await requestConfirm({
+        title: t("Drop Commit"),
         message: t("Drop commit {0} \"{1}\"?\n\nThis will remove the commit from history but keep its changes as unstaged modifications.\n\nThis operation cannot be undone.", shortHash, commit.subject),
         confirmLabel: t("Drop Commit"),
-      })) as { confirmed: boolean };
-      if (!result.confirmed) return;
+      });
+      if (!confirmed) return;
       await bridgeWithProgress("dropCommit", { hash: commit.hash });
     } catch (err) {
       usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));

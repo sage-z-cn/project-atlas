@@ -14,8 +14,9 @@ export const bridge: Bridge = createVSCodeBridge();
 export async function bridgeWithProgress(
   command: string,
   params?: Record<string, unknown>,
+  options?: { timeout?: number },
 ): Promise<unknown> {
-  return bridge.request(command, params);
+  return bridge.request(command, params, options);
 }
 
 export type {

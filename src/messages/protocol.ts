@@ -111,7 +111,6 @@ export type CommandType =
   | "openGitignore"
   | "openConflictsPanel"
   | "createBranchPrompt"
-  | "deleteBranchPrompt"
   | "fetchAll"
   | "toggleFavorite"
   | "navigateToHead"

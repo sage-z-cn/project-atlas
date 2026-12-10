@@ -5,6 +5,7 @@ import { Tooltip } from "../../shared/components/Tooltip";
 import { useModifierClickSelection } from "../../shared/hooks/useModifierClickSelection";
 import { usePreventSelect } from "../../shared/hooks/usePreventSelect";
 import { t } from "../../shared/i18n";
+import { requestConfirm } from "../../shared/store/confirm-store";
 import { usePanelStore } from "../../shared/store/panel-store";
 import type { BranchInfo, TagInfo, Commit } from "../../shared/types/git";
 import { RepoSelector } from "../../shared/components/RepoSelector";
@@ -343,6 +344,7 @@ export function BranchTree({
   const tags = usePanelStore((s) => s.tags);
   const commits = usePanelStore((s) => s.commits);
   const currentBranch = usePanelStore((s) => s.currentBranch);
+  const remoteUrls = usePanelStore((s) => s.remoteUrls);
   const filter = usePanelStore((s) => s.filter);
   const setFilter = usePanelStore((s) => s.setFilter);
   const selectedBranches = usePanelStore((s) => s.selectedBranches);
@@ -789,7 +791,13 @@ export function BranchTree({
           onToggle={() => toggle("remote")}
         >
           {remoteTree.length === 0 && (
-            <EmptyHint text={t("No remote branches")} />
+            <EmptyHint
+              text={
+                !searchQuery && Object.keys(remoteUrls).length > 0
+                  ? t("No remote branches fetched yet. Refresh to fetch them.")
+                  : t("No remote branches")
+              }
+            />
           )}
           {remoteTree.map((node) => (
             <TreeNodeView
@@ -1586,11 +1594,12 @@ function BranchContextMenu({
 
   const handleDelete = async () => {
     onClose();
-    const result = (await bridge.request("showConfirmMessage", {
+    const confirmed = await requestConfirm({
+      title: t("Delete Branch"),
       message: t("Delete branch '{0}'?", branch.name),
       confirmLabel: t("Delete"),
-    })) as { confirmed: boolean };
-    if (!result.confirmed) return;
+    });
+    if (!confirmed) return;
     try {
       await bridgeWithProgress("deleteBranch", {
         branchName: branch.name,
@@ -1605,11 +1614,12 @@ function BranchContextMenu({
       }
     } catch (_err) {
       // If normal delete fails (unmerged), ask for force delete
-      const forceResult = (await bridge.request("showConfirmMessage", {
+      const forceConfirmed = await requestConfirm({
+        title: t("Delete Branch"),
         message: t("Branch '{0}' is not fully merged. Force delete?", branch.name),
         confirmLabel: t("Force Delete"),
-      })) as { confirmed: boolean };
-      if (forceResult.confirmed) {
+      });
+      if (forceConfirmed) {
         try {
           await bridgeWithProgress("deleteBranch", {
             branchName: branch.name,
@@ -1681,11 +1691,12 @@ function BranchContextMenu({
 
   const handleMerge = async () => {
     onClose();
-    const result = (await bridge.request("showConfirmMessage", {
+    const confirmed = await requestConfirm({
+      title: t("Merge"),
       message: t("Merge '{0}' into '{1}'?", branch.name, currentBranch),
       confirmLabel: t("Merge"),
-    })) as { confirmed: boolean };
-    if (!result.confirmed) return;
+    });
+    if (!confirmed) return;
     try {
       await bridgeWithProgress("mergeBranch", { branchName: branch.name });
     } catch (err) {
@@ -1695,11 +1706,12 @@ function BranchContextMenu({
 
   const handleRebase = async () => {
     onClose();
-    const result = (await bridge.request("showConfirmMessage", {
+    const confirmed = await requestConfirm({
+      title: t("Rebase"),
       message: t("Rebase '{0}' onto '{1}'?", currentBranch, branch.name),
       confirmLabel: t("Rebase"),
-    })) as { confirmed: boolean };
-    if (!result.confirmed) return;
+    });
+    if (!confirmed) return;
     try {
       await bridgeWithProgress("rebaseBranch", { onto: branch.name });
     } catch (err) {
@@ -1723,9 +1735,13 @@ function BranchContextMenu({
   const handleSetUpstream = async () => {
     onClose();
     try {
-      await bridgeWithProgress("setBranchUpstream", {
-        branchName: branch.name,
-      });
+      // 远端已配置但从未 fetch 时，host 会先补一次 fetch 再列远程分支，
+      // 网络慢时可能超过默认 10s 请求超时，故放宽到 2 分钟。
+      await bridgeWithProgress(
+        "setBranchUpstream",
+        { branchName: branch.name },
+        { timeout: 120_000 },
+      );
     } catch (err) {
       usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
     }
@@ -1734,11 +1750,12 @@ function BranchContextMenu({
   const handleUnsetUpstream = async () => {
     onClose();
     if (branch.upstream) {
-      const result = (await bridge.request("showConfirmMessage", {
+      const confirmed = await requestConfirm({
+        title: t("Unset Upstream"),
         message: t("Unset upstream for '{0}' (currently '{1}')?", branch.name, branch.upstream),
         confirmLabel: t("Unset Upstream"),
-      })) as { confirmed: boolean };
-      if (!result.confirmed) return;
+      });
+      if (!confirmed) return;
     }
     try {
       await bridgeWithProgress("unsetBranchUpstream", {
@@ -2159,11 +2176,12 @@ function TagContextMenu({
 
   const handleDelete = async () => {
     onClose();
-    const result = (await bridge.request("showConfirmMessage", {
+    const confirmed = await requestConfirm({
+      title: t("Delete Tag"),
       message: t("Delete tag '{0}'?", tag.name),
       confirmLabel: t("Delete"),
-    })) as { confirmed: boolean };
-    if (!result.confirmed) return;
+    });
+    if (!confirmed) return;
     try {
       await bridgeWithProgress("deleteTag", { tagName: tag.name });
       void bridge.request("showInfoNotification", {

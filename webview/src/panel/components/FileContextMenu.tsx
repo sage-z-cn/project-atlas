@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { bridge, bridgeWithProgress } from "../../shared/bridge";
 import { t } from "../../shared/i18n";
+import { requestConfirm } from "../../shared/store/confirm-store";
 import { usePanelStore } from "../../shared/store/panel-store";
 import type { DiffFile } from "../../shared/types/git";
 import LocationIcon from "~icons/codicon/location";
@@ -245,11 +246,12 @@ export function FileContextMenu({ x, y, file, onClose }: FileContextMenuProps) {
   const handleRevertFileChanges = async () => {
     onClose();
     if (!selectedCommitHash) return;
-    const result = (await bridge.request("showConfirmMessage", {
+    const confirmed = await requestConfirm({
+      title: t("Revert"),
       message: t("Revert changes to '{0}' from this commit?", filePath.split("/").pop() ?? ""),
       confirmLabel: t("Revert"),
-    })) as { confirmed: boolean };
-    if (!result.confirmed) return;
+    });
+    if (!confirmed) return;
     try {
       await bridgeWithProgress("revertFileChanges", {
         hash: selectedCommitHash,
@@ -264,11 +266,12 @@ export function FileContextMenu({ x, y, file, onClose }: FileContextMenuProps) {
   const handleCherryPickFileChanges = async () => {
     onClose();
     if (!selectedCommitHash) return;
-    const result = (await bridge.request("showConfirmMessage", {
+    const confirmed = await requestConfirm({
+      title: t("Apply"),
       message: t("Apply changes to '{0}' from this commit to working tree?", filePath.split("/").pop() ?? ""),
       confirmLabel: t("Apply"),
-    })) as { confirmed: boolean };
-    if (!result.confirmed) return;
+    });
+    if (!confirmed) return;
     try {
       await bridgeWithProgress("cherryPickFileChanges", {
         hash: selectedCommitHash,

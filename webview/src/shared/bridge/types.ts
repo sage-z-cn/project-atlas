@@ -106,7 +106,6 @@ export type CommandType =
   | "showInfoNotification"
   | "openConflictsPanel"
   | "createBranchPrompt"
-  | "deleteBranchPrompt"
   | "fetchAll"
   | "toggleFavorite"
   | "navigateToHead"
