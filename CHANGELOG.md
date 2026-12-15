@@ -4,6 +4,10 @@ All notable changes to the "project-atlas" extension will be documented in this 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+#### 1.38.2
+**新功能**
+- **Commit**: 同步弹窗打开时自动检查远端，并默认全选可同步项
+
 #### 1.38.1
 **Bug 修复**
 - **Git**: 删除远端分支后清理本地残留的跟踪引用
