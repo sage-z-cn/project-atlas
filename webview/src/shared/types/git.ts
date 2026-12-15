@@ -170,3 +170,17 @@ export interface RepoStatus {
    */
   hasRemote?: boolean;
 }
+
+/**
+ * 一轮 `git fetch` 检查的结论（host `checkRemoteUpdates` 响应与
+ * `reposFetched` 事件同形）。fetched / skipped 为仓库路径，failed 带仓库名与
+ * 错误文案。
+ */
+export interface RepoFetchResult {
+  success: true;
+  /** fetch 成功（远端引用已更新）。 */
+  fetched: string[];
+  /** 无 remote，无从 fetch —— 不是失败。 */
+  skipped: string[];
+  failed: { repoPath: string; name: string; error: string }[];
+}

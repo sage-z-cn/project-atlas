@@ -10,7 +10,7 @@ import type {
 } from "../bridge/types";
 import { t } from "../i18n";
 import { applyRepoOrder } from "../utils/repoOrder";
-import type { RepoInfo, RepoStatus } from "../types/git";
+import type { RepoFetchResult, RepoInfo, RepoStatus } from "../types/git";
 import { dirCollapseKey } from "../../commit/utils/dirTree";
 
 export type { StashEntry };
@@ -127,6 +127,20 @@ interface CommitStore {
    * RepoSelector 据此渲染各仓库 chip 的旋转 loading。
    */
   refreshingRepos: string[];
+  /**
+   * 最近一轮 `git fetch` 检查的失败明细（repoPath -> 错误文案）。无键 =
+   * 该仓库未失败或未参与检查。同步弹窗据此把失败行的计数替换为警告图标 ——
+   * 失败仓库的 ahead/behind 是上次 fetch 遗留的旧值，不能当作实时数据展示。
+   * 按仓库逐条合并，部分仓库的检查不会清掉其它仓库的旧标记。
+   */
+  repoFetchFailures: Record<string, string>;
+  /**
+   * 最近一次 fetch 检查完成的时间戳（ms）；null = 本会话尚未检查过。
+   * 同步弹窗用它做节流（短时间内重复开关弹窗不重复打网络）。
+   */
+  repoLastCheckedAt: number | null;
+  /** 一轮 fetch 检查进行中（host `remoteCheckStateChanged` 维护，覆盖所有入口）。 */
+  repoChecking: boolean;
   /**
    * Ready-handshake flag: false until initRepo() resolves getCurrentRepo +
    * getRepos, true thereafter. Distinguishes "still loading" from "loaded and
@@ -296,6 +310,16 @@ interface CommitStore {
   initRepo: () => Promise<void>;
   /** Fetch ahead/behind/dirty counts for every repo (drives the chip badges). */
   fetchRepoStatuses: (repoPaths?: string[]) => Promise<void>;
+  /**
+   * 对 repoPaths（缺省全部）执行 host 侧 `git fetch`，检查远端更新。
+   *
+   * 结算走双通道：本请求的响应 + host 广播的 `reposFetched` 事件，两者都交给
+   * `applyFetchResult`（同形数据、幂等）。响应路径覆盖「本请求并入了别人正在
+   * 跑的批次」——那批的结算事件在合并前就已发出，只有响应能拿到结论。
+   * 「检查中」状态与 per-repo 进度分别由 host 的 `remoteCheckStateChanged` 与
+   * `reposRefreshing` 驱动，本方法不自行维护。
+   */
+  checkRemoteUpdates: (repoPaths?: string[]) => Promise<void>;
 
   // Actions
   /**
@@ -591,6 +615,9 @@ export const useCommitStore = create<CommitStore>((set, get) => ({
   submittedCommitMessage: null,
   repoStatuses: {},
   refreshingRepos: [],
+  repoFetchFailures: {},
+  repoLastCheckedAt: null,
+  repoChecking: false,
   repoInitialized: false,
 
   changes: [],
@@ -793,6 +820,28 @@ export const useCommitStore = create<CommitStore>((set, get) => ({
       }
     } catch (err) {
       console.error("fetchRepoStatuses failed:", err);
+    }
+  },
+
+  async checkRemoteUpdates(repoPaths?: string[]) {
+    // repoChecking 由 host 的 remoteCheckStateChanged 事件维护（含工具栏等
+    // 其它入口），这里不再自行置位 —— 本地置位只覆盖本入口，且并发批次
+    // 会互相提前清除。
+    try {
+      const result = (await bridge.request(
+        "checkRemoteUpdates",
+        repoPaths?.length ? { repoPaths } : {},
+        // 多仓库并发 fetch 的耗时不可预估，默认 10s 必然误判超时。
+        { timeout: 180_000 },
+      )) as RepoFetchResult | null;
+      // 结算双通道：本请求的响应 + reposFetched 事件。响应路径覆盖「本请求
+      // 并入了别人正在跑的批次」（那批的结算事件在合并前就已发出）；两条
+      // 路径写入同形数据，重复写入幂等。
+      if (result?.success) {
+        applyFetchResult(result);
+      }
+    } catch (err) {
+      console.error("checkRemoteUpdates failed:", err);
     }
   },
 
@@ -1851,6 +1900,49 @@ let gitRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingGitEventRepoPaths = new Set<string>();
 let pendingGitEventIsGlobal = false;
 
+/**
+ * 落盘一轮 fetch 检查的结论（`reposFetched` 事件与 `checkRemoteUpdates`
+ * 响应共用）：失败明细进 repoFetchFailures，检查时间进 repoLastCheckedAt。
+ *
+ * 失败表按仓库**逐条合并**而非整体替换：一次检查可能只覆盖部分仓库
+ * （repoPaths 子集，如 refreshAllRepos 对新增仓库的补 fetch），未参与的仓库
+ * 必须保留上一轮的失败标记——它们的 ahead/behind 依旧是旧值，标记不该消失。
+ * 本批参与的仓库（fetched / skipped / failed 出现过的路径）才重置为最新结论。
+ *
+ * 徽章刷新不在这里做：每一批（含两段式的合并结论）都会广播全局
+ * gitStateChanged，commit-store 的合并窗口到期后会跑一次全量
+ * fetchRepoStatuses。这里再做增量等于把同一批 git status 跑两遍。
+ *
+ * 两条路径写入的值同形，重复调用幂等 —— 事件与响应可能都到达（本请求自己
+ * 跑完整批），也可能只有其中之一（并入了别人正在跑的批次，此时事件已发过）。
+ * repoChecking 不在这里改：它由 host 的 remoteCheckStateChanged 独占维护。
+ */
+function applyFetchResult(result: {
+  fetched?: string[];
+  skipped?: string[];
+  failed?: { repoPath: string; name: string; error: string }[];
+}): void {
+  const failedList = result.failed ?? [];
+  const failures: Record<string, string> = {
+    ...useCommitStore.getState().repoFetchFailures,
+  };
+  // 本批参与过的仓库先清空旧结论，再按本批 failed 回填。
+  for (const path of [
+    ...(Array.isArray(result.fetched) ? result.fetched : []),
+    ...(Array.isArray(result.skipped) ? result.skipped : []),
+    ...failedList.map((f) => f.repoPath),
+  ]) {
+    if (path) delete failures[path];
+  }
+  for (const f of failedList) {
+    if (f?.repoPath) failures[f.repoPath] = f.error;
+  }
+  useCommitStore.setState({
+    repoFetchFailures: failures,
+    repoLastCheckedAt: Date.now(),
+  });
+}
+
 bridge.onEvent((event, data) => {
   // Host-driven tab switch (e.g. "new version" entry points elsewhere in
   // the extension). Only valid tab values are honored.
@@ -1882,6 +1974,20 @@ bridge.onEvent((event, data) => {
     useCommitStore.setState({
       refreshingRepos: Array.isArray(repoPaths) ? repoPaths : [],
     });
+    return;
+  }
+  // 一轮 fetch 检查的结算信号（不进 400ms 合并窗口，与 reposRefreshing 同级
+  // 即时处理）：只负责落失败明细与检查时间；徽章刷新交给随后的
+  // gitStateChanged（合并窗口到期后跑一次全量 fetchRepoStatuses）。
+  if (event === "reposFetched") {
+    applyFetchResult((data ?? {}) as RepoFetchResult);
+    return;
+  }
+  // host 侧远端检查状态（覆盖弹窗与工具栏等所有入口）。即时处理，不进
+  // 400ms 合并窗口：它只驱动「检查中」文案与动作按钮的可用性。
+  if (event === "remoteCheckStateChanged") {
+    const { checking } = (data ?? {}) as { checking?: boolean };
+    useCommitStore.setState({ repoChecking: checking === true });
     return;
   }
   if (event === "reposChanged") {

@@ -2486,15 +2486,6 @@ button.commit-dropdown-item:hover:not(:disabled) {
   min-width: 0;
 }
 
-/* 无远程：整行弱化，复选框已 disabled。 */
-.repo-sync-item-disabled {
-  opacity: 0.45;
-}
-
-.repo-sync-item-disabled .repo-sync-row:hover {
-  background: transparent;
-}
-
 .repo-sync-row {
   display: flex;
   align-items: center;
@@ -2741,6 +2732,66 @@ button.commit-dropdown-item:hover:not(:disabled) {
   text-align: center;
   font-size: 12px;
   opacity: 0.55;
+}
+
+/* 检查远端状态行（位于动作按钮行左侧）：一轮 git fetch 期间显示旋转图标 +
+ * 「检查中」，结束后显示上次检查时间。flex:1 占据按钮左侧的剩余空间，把三个
+ * 按钮顶到右侧；min-height 固定高度避免两种状态切换时行高跳动。 */
+.repo-sync-checkstate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 16px;
+  font-size: 11px;
+  opacity: 0.55;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.repo-sync-checkstate-icon {
+  flex-shrink: 0;
+  animation: repo-sync-spin 0.9s linear infinite;
+}
+
+.repo-sync-checkstate > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 动作按钮不参与压缩：左侧检查状态文字过长时由它自己截断，按钮保持原宽。 */
+.modal.modal-sync .new-version-prompt-actions > .btn {
+  flex-shrink: 0;
+}
+
+/* 本地 keyframes：不复用 RepoSelector.css 的 repo-spin，避免跨组件样式文件
+ * 依赖（弹窗样式不应依赖 chip 组件是否被加载）。节奏与 chip 刷新动画一致。 */
+@keyframes repo-sync-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 本仓库 fetch 失败：ahead/behind 不可信，整格替换为警告图标（颜色与
+ * 结果区失败行一致），错误详情走 title。 */
+.repo-sync-check-failed {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  color: var(--vscode-errorForeground, #f48771);
+  min-width: 2.2em;
+}
+
+/* 有远程但当前分支无上游：pull 必然被跳过，提前在分支行给出提示，
+ * 不与上游分支名抢占空间（同样按 shrink 收缩）。 */
+.repo-sync-branch-hint {
+  flex: 0 2 auto;
+  opacity: 0.8;
+  font-family: var(--vscode-font-family, sans-serif);
+  font-style: italic;
 }
 
 .repo-sync-result {

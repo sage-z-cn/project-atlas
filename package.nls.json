@@ -119,7 +119,7 @@
   "command.git-atlas.newVersion": "Git Atlas: New Version",
   "command.git-atlas.setGiteeToken": "Git Atlas: Set Gitee Token",
   "command.git-atlas.clearGiteeToken": "Git Atlas: Clear Gitee Token",
-  "command.git-atlas.refreshAllRepos": "Git Atlas: Refresh All Repositories",
-  "command.git-atlas.syncRepos": "Git Atlas: Sync Repositories (Pull / Push)",
+  "command.git-atlas.refreshAllRepos": "Refresh All Repositories",
+  "command.git-atlas.syncRepos": "Sync Repositories",
   "command.git-atlas.deepScanRepos": "Git Atlas: Deep Scan for Git Repositories"
 }

@@ -2,20 +2,24 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge } from "../../shared/bridge";
 import { t } from "../../shared/i18n";
 import { useCommitStore } from "../../shared/store/commit-store";
-import type { Commit, RepoInfo, RepoStatus } from "../../shared/types/git";
+import type { Commit, RepoInfo } from "../../shared/types/git";
 import { ModalOverlay } from "../../shared/components/Modal";
 import CloseIcon from "~icons/codicon/close";
 import ChevronRightIcon from "~icons/codicon/chevron-right";
+import LoadingIcon from "~icons/codicon/loading";
+import WarningIcon from "~icons/codicon/warning";
 
 // ── Repo sync modal (pull / push / sync) ─────────────────────────────────────
 // 打开入口：VSCode view/title 命令 git-atlas.syncRepos → 后端广播
 // showSyncReposDialog → 本组件挂载。勾选仓库后由底部「拉取 / 推送 / 同步」
 // 决定动作，三者共用同一份勾选与同一张仓库表：每行显示当前分支、↑待推送、
-// ↓待拉取计数，推送侧可展开懒加载待推送提交。
+// ↓待拉取计数，可展开懒加载待推送提交。
 // 「同步」= 先拉取再推送：拉取失败的仓库不再推送，避免同一仓库叠出两条
 // 失败提示；拉取被跳过的仓库（如分支尚未设置上游）仍会尝试推送。
-// 禁选 = 无远程（hasRemote false，pull/push 都无从执行）；默认勾选 = 任一方向
-// 有未同步提交（ahead > 0 或 behind > 0）的仓库。
+// 勾选不受仓库状态限制（无远程 / 无上游 / 检查失败都可勾选），默认全选；
+// 无法执行的仓库由 host 侧归入 skipped / failed，在结果区如实汇报。
+// 打开弹窗会自动触发一轮 git fetch 检查远端（60s 节流），让 ↓待拉取计数
+// 反映远端真实状态，而不是上次 fetch 遗留的本地 remote-tracking ref。
 // 拉取/推送期间弹窗可以关闭：请求继续在后台串行执行，结束后由后端广播
 // gitStateChanged 刷新徽章，弹窗不再弹出任何提示。
 
@@ -51,20 +55,12 @@ interface SyncResult {
 /** 展开区缓存：undefined = 未加载；null = 加载失败；Commit[] = 已加载。 */
 type AheadCache = Map<string, Commit[] | null>;
 
-/** 默认勾选：任一方向存在未同步提交（ahead / behind > 0）的仓库。 */
-function pickDefaultSelected(
-  repos: RepoInfo[],
-  statuses: Record<string, RepoStatus>,
-): Set<string> {
-  const paths = new Set<string>();
-  for (const repo of repos) {
-    const s = statuses[repo.path];
-    if (s?.hasRemote !== true) continue;
-    const ahead = typeof s.ahead === "number" ? s.ahead : 0;
-    const behind = typeof s.behind === "number" ? s.behind : 0;
-    if (ahead > 0 || behind > 0) paths.add(repo.path);
-  }
-  return paths;
+/** 自动检查远端的节流窗口：窗口内重复开关弹窗不重复打网络。 */
+const AUTO_CHECK_THROTTLE_MS = 60_000;
+
+/** 默认勾选：全部仓库（不论有无远程 / 有无未同步提交，一律可选可执行）。 */
+function pickAllRepos(repos: RepoInfo[]): Set<string> {
+  return new Set(repos.map((repo) => repo.path));
 }
 
 export function SyncReposModal() {
@@ -75,8 +71,12 @@ export function SyncReposModal() {
   const sessionRef = useRef(0);
   const repos = useCommitStore((s) => s.repos);
   const repoStatuses = useCommitStore((s) => s.repoStatuses);
+  const repoFetchFailures = useCommitStore((s) => s.repoFetchFailures);
+  const repoLastCheckedAt = useCommitStore((s) => s.repoLastCheckedAt);
+  const repoChecking = useCommitStore((s) => s.repoChecking);
   const fetchRepos = useCommitStore((s) => s.fetchRepos);
   const fetchRepoStatuses = useCommitStore((s) => s.fetchRepoStatuses);
+  const checkRemoteUpdates = useCommitStore((s) => s.checkRemoteUpdates);
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -89,12 +89,15 @@ export function SyncReposModal() {
   const userTouched = useRef(false);
 
   const applyDefaults = useCallback(() => {
-    const state = useCommitStore.getState();
-    setSelected(pickDefaultSelected(state.repos, state.repoStatuses));
+    setSelected(pickAllRepos(useCommitStore.getState().repos));
   }, []);
 
-  // 打开时：先按现有 statuses 给默认勾选，再重拉。fetch 完成后若用户
-  // 尚未交互，按最新 statuses 重算（打开瞬间 statuses 可能尚未就绪）。
+  // 打开时：先按现有仓库列表全选（首屏不等网络），再并行拉本地快照并触发
+  // host 侧 git fetch 检查远端。fetch 的进度与结算都走事件
+  // （reposRefreshing / reposFetched），不在这里 await，避免多仓库网络耗时
+  // 撞上 bridge 超时把 UI 卡死。
+  // 节流：距上次检查不足 AUTO_CHECK_THROTTLE_MS 时跳过网络，直接用现有
+  // ahead/behind（反复开关弹窗不该反复打远端）。
   const openDialog = useCallback(async () => {
     openRef.current = true;
     sessionRef.current += 1;
@@ -109,7 +112,14 @@ export function SyncReposModal() {
     if (openRef.current && !userTouched.current) {
       applyDefaults();
     }
-  }, [fetchRepos, fetchRepoStatuses, applyDefaults]);
+    const lastChecked = useCommitStore.getState().repoLastCheckedAt;
+    const stale =
+      lastChecked === null ||
+      Date.now() - lastChecked >= AUTO_CHECK_THROTTLE_MS;
+    if (stale) {
+      void checkRemoteUpdates();
+    }
+  }, [fetchRepos, fetchRepoStatuses, checkRemoteUpdates, applyDefaults]);
 
   useEffect(() => {
     return bridge.onEvent((event) => {
@@ -119,14 +129,12 @@ export function SyncReposModal() {
     });
   }, [openDialog]);
 
-  // 打开时 store 尚无 statuses → fetch 返回后补齐默认勾选。
+  // 仓库列表变化（rescan 发现新仓库）时，未交互过的弹窗补上新仓库的勾选：
+  // 默认全选的语义在「打开弹窗后仓库列表才补齐」时也要成立。
   useEffect(() => {
-    if (!open || userTouched.current || repos.length === 0) return;
-    if (Object.keys(repoStatuses).length === 0) return;
-    setSelected((prev) =>
-      prev.size === 0 ? pickDefaultSelected(repos, repoStatuses) : prev,
-    );
-  }, [open, repos, repoStatuses]);
+    if (!open || userTouched.current) return;
+    setSelected(pickAllRepos(repos));
+  }, [open, repos]);
 
   // 关闭不打断正在执行的批次：请求留在后台跑完，结果不再提示。
   const close = useCallback(() => {
@@ -134,8 +142,9 @@ export function SyncReposModal() {
     setOpen(false);
   }, []);
 
+  // 勾选不再受仓库状态限制：无远程 / 无上游 / 检查失败的仓库同样可勾选，
+  // 执行时由 host 侧把它们归入 skipped 或 failed 并在结果区如实汇报。
   const toggle = useCallback((path: string) => {
-    if (useCommitStore.getState().repoStatuses[path]?.hasRemote !== true) return;
     userTouched.current = true;
     setSelected((prev) => {
       const next = new Set(prev);
@@ -145,28 +154,15 @@ export function SyncReposModal() {
     });
   }, []);
 
-  // 全选只作用于可选仓库（已配置远程）。
-  const selectablePaths = repos
-    .filter((r) => repoStatuses[r.path]?.hasRemote === true)
-    .map((r) => r.path);
-  const allSelectableSelected =
-    selectablePaths.length > 0 &&
-    selectablePaths.every((p) => selected.has(p));
+  const allPaths = repos.map((r) => r.path);
+  const allSelected =
+    allPaths.length > 0 && allPaths.every((p) => selected.has(p));
   const toggleAll = useCallback(() => {
     userTouched.current = true;
     setSelected((prev) => {
-      const state = useCommitStore.getState();
-      const selectable = state.repos
-        .filter((r) => state.repoStatuses[r.path]?.hasRemote === true)
-        .map((r) => r.path);
-      const allOn =
-        selectable.length > 0 && selectable.every((p) => prev.has(p));
-      if (allOn) {
-        const next = new Set(prev);
-        for (const p of selectable) next.delete(p);
-        return next;
-      }
-      return new Set([...prev, ...selectable]);
+      const all = useCommitStore.getState().repos.map((r) => r.path);
+      const on = all.length > 0 && all.every((p) => prev.has(p));
+      return on ? new Set() : new Set(all);
     });
   }, []);
 
@@ -220,7 +216,17 @@ export function SyncReposModal() {
   /** 执行一批拉取 / 推送 / 同步；弹窗关闭后仍会跑完，只是不再展示结果。 */
   const run = useCallback(
     async (action: SyncAction) => {
-      if (selected.size === 0 || running) return;
+      // 远端检查在途时不允许开跑：pull 内部会先 fetch，与并发 fetch 撞在
+      // 一起会争抢 refs/remotes/** 的锁文件（表现为莫名其妙的拉取失败）。
+      // 状态由 host 维护（remoteCheckStateChanged），覆盖所有入口——包括
+      // 工具栏「刷新全部仓库」这类不经过本弹窗的检查。
+      if (
+        selected.size === 0 ||
+        running ||
+        useCommitStore.getState().repoChecking
+      ) {
+        return;
+      }
       const session = sessionRef.current;
       /** 结果只回填到发起本批次的、且仍打开着的弹窗会话。 */
       const stillMine = () => openRef.current && sessionRef.current === session;
@@ -273,22 +279,24 @@ export function SyncReposModal() {
       } finally {
         setRunning(null);
         // 批次后 ahead / behind 与徽章都会过期：清空展开缓存并刷新状态。
+        // 勾选保持原样——默认全选已在打开时给定，批次结束不该改动用户的
+        // 手动勾选。
         setAheadCommits(new Map());
         setExpanded(new Set());
         await fetchRepoStatuses();
-        if (stillMine()) {
-          // 已同步完成（ahead / behind = 0）的仓库自动取消勾选。
-          userTouched.current = false;
-          applyDefaults();
-        }
       }
     },
-    [selected, running, fetchRepoStatuses, applyDefaults],
+    [selected, running, fetchRepoStatuses],
   );
 
   if (!open) return null;
 
   const busy = running !== null;
+  /**
+   * 远端检查进行中：由 host 维护（remoteCheckStateChanged 事件），覆盖本弹窗
+   * 与工具栏「刷新全部仓库」等所有入口。
+   */
+  const checking = repoChecking;
   const nameOf = (path: string) =>
     repos.find((r) => r.path === path)?.name ?? path;
   /** 失败明细：有仓库名时为「仓库名: 错误」，请求级错误（无仓库名）只显示错误。 */
@@ -315,12 +323,6 @@ export function SyncReposModal() {
         </button>
       </div>
 
-      <div className="new-version-prompt-help">
-        {t(
-          "Select repositories, then pull or push. Each action runs on the current branch of the selected repos.",
-        )}
-      </div>
-
       {repos.length === 0 ? (
         <div className="repo-sync-empty">{t("No repositories found")}</div>
       ) : (
@@ -332,14 +334,12 @@ export function SyncReposModal() {
           <label className="repo-sync-row repo-sync-row-master">
             <input
               type="checkbox"
-              checked={allSelectableSelected}
+              checked={allSelected}
               ref={(el) => {
-                if (el)
-                  el.indeterminate =
-                    selected.size > 0 && !allSelectableSelected;
+                if (el) el.indeterminate = selected.size > 0 && !allSelected;
               }}
               onChange={toggleAll}
-              disabled={busy || selectablePaths.length === 0}
+              disabled={busy || allPaths.length === 0}
             />
             <span className="repo-sync-name">{t("Select All")}</span>
             <span className="repo-sync-meta">
@@ -355,8 +355,11 @@ export function SyncReposModal() {
               const behind = status?.behind;
               const commits = aheadCommits.get(repo.path);
               const isLoading = loadingAhead.has(repo.path);
-              // 无远程：禁止勾选与展开（pull / push 都无从执行）。
-              const selectable = status?.hasRemote === true;
+              // 勾选不再受仓库状态限制：无远程 / 无上游 / 检查失败的仓库
+              // 同样可勾选，执行时由 host 侧归入 skipped / failed 并如实汇报。
+              const hasRemote = status?.hasRemote === true;
+              // 本仓库 fetch 失败：ahead/behind 是上次 fetch 的旧值，不可信。
+              const checkError = repoFetchFailures[repo.path];
               // 有上游用徽章计数；无上游（ahead=null）在展开加载后用列表
               // 长度回填，避免一直显示 "—"。
               const aheadCount =
@@ -365,41 +368,53 @@ export function SyncReposModal() {
                   : Array.isArray(commits)
                     ? commits.length
                     : null;
-              const canExpand = selectable && !!status?.branch;
+              // 有分支就能展开（无远程时也有本地提交可看）。
+              const canExpand = !!status?.branch;
+              // 有远程但当前分支无上游：pull 必然被跳过，提前告知而不是等
+              // 批次结束后在结果区看到「skipped」。
+              const noUpstream = hasRemote && !!status?.branch && !status.upstream;
 
               return (
-                <div
-                  key={repo.path}
-                  className={`repo-sync-item${selectable ? "" : " repo-sync-item-disabled"}`}
-                >
+                <div key={repo.path} className="repo-sync-item">
                   <div className="repo-sync-row repo-sync-row-repo">
                     <input
                       type="checkbox"
-                      checked={checked && selectable}
+                      checked={checked}
                       onChange={() => toggle(repo.path)}
-                      disabled={busy || !selectable}
+                      disabled={busy}
                       aria-label={repo.name}
                     />
                     <span className="repo-sync-name">{repo.name}</span>
                     <span className="repo-sync-counts">
-                      {aheadCount !== null && (
+                      {checkError ? (
                         <span
-                          className={`repo-sync-count repo-sync-count-ahead${aheadCount > 0 ? "" : " repo-sync-count-zero"}`}
+                          className="repo-sync-count repo-sync-check-failed"
+                          title={t("Check failed: {0}", checkError)}
                         >
-                          ↑{aheadCount}
+                          <WarningIcon width={12} height={12} />
                         </span>
-                      )}
-                      {typeof behind === "number" && (
-                        <span
-                          className={`repo-sync-count repo-sync-count-behind${behind > 0 ? "" : " repo-sync-count-zero"}`}
-                        >
-                          ↓{behind}
-                        </span>
-                      )}
-                      {aheadCount === null && typeof behind !== "number" && (
-                        <span className="repo-sync-count repo-sync-count-zero">
-                          —
-                        </span>
+                      ) : (
+                        <>
+                          {aheadCount !== null && (
+                            <span
+                              className={`repo-sync-count repo-sync-count-ahead${aheadCount > 0 ? "" : " repo-sync-count-zero"}`}
+                            >
+                              ↑{aheadCount}
+                            </span>
+                          )}
+                          {typeof behind === "number" && (
+                            <span
+                              className={`repo-sync-count repo-sync-count-behind${behind > 0 ? "" : " repo-sync-count-zero"}`}
+                            >
+                              ↓{behind}
+                            </span>
+                          )}
+                          {aheadCount === null && typeof behind !== "number" && (
+                            <span className="repo-sync-count repo-sync-count-zero">
+                              —
+                            </span>
+                          )}
+                        </>
                       )}
                     </span>
                     {canExpand && (
@@ -425,14 +440,18 @@ export function SyncReposModal() {
                         <span className="repo-sync-branch-local">
                           {status.branch}
                         </span>
-                        {status.upstream && (
+                        {status.upstream ? (
                           <>
                             <span className="repo-sync-branch-arrow">→</span>
                             <span className="repo-sync-upstream">
                               {status.upstream}
                             </span>
                           </>
-                        )}
+                        ) : noUpstream ? (
+                          <span className="repo-sync-branch-hint">
+                            {t("No upstream (pull will be skipped)")}
+                          </span>
+                        ) : null}
                       </span>
                     )}
                     {/* 展开区放在仓库行网格内（跨全部列），引导线因此天然与
@@ -481,6 +500,19 @@ export function SyncReposModal() {
         </div>
       )}
 
+      {Object.keys(repoFetchFailures).length > 0 && (
+        <div className="repo-sync-result" role="status">
+          <div className="repo-sync-result-line repo-sync-result-failed">
+            {t(
+              "Failed to check remote: {0}",
+              Object.entries(repoFetchFailures)
+                .map(([path, error]) => `${nameOf(path)}: ${error}`)
+                .join("; "),
+            )}
+          </div>
+        </div>
+      )}
+
       {result && (
         <div className="repo-sync-result" role="status">
           {result.pulled.length > 0 && (
@@ -496,7 +528,7 @@ export function SyncReposModal() {
           {result.skipped.length > 0 && (
             <div className="repo-sync-result-line repo-sync-result-skipped">
               {t(
-                "Skipped (no remote or detached HEAD): {0}",
+                "Skipped (no remote, no upstream, or detached HEAD): {0}",
                 result.skipped.map(nameOf).join(", "),
               )}
             </div>
@@ -515,12 +547,34 @@ export function SyncReposModal() {
       )}
 
       <div className="new-version-prompt-actions">
-        <span className="new-version-prompt-spacer" />
+        {/* 检查远端状态：一轮 git fetch 期间显示「检查中」，结束后显示上次
+            检查时间。与动作按钮同一行、靠左；没有它用户无法判断 ↓n 是实时
+            数据还是上次 fetch 的残留。状态来自 host 的 remoteCheckStateChanged
+            （覆盖所有入口）。 */}
+        <div className="repo-sync-checkstate" role="status">
+          {checking ? (
+            <>
+              <LoadingIcon
+                className="repo-sync-checkstate-icon"
+                width={12}
+                height={12}
+              />
+              <span>{t("Checking remotes...")}</span>
+            </>
+          ) : repoLastCheckedAt !== null ? (
+            <span>
+              {t(
+                "Last checked: {0}",
+                new Date(repoLastCheckedAt).toLocaleTimeString(),
+              )}
+            </span>
+          ) : null}
+        </div>
         <button
           type="button"
           className="btn btn-secondary"
           onClick={() => void run("pull")}
-          disabled={busy || selected.size === 0}
+          disabled={busy || checking || selected.size === 0}
         >
           {running === "pull" ? t("Pulling...") : t("Pull")}
         </button>
@@ -528,7 +582,7 @@ export function SyncReposModal() {
           type="button"
           className="btn btn-secondary"
           onClick={() => void run("push")}
-          disabled={busy || selected.size === 0}
+          disabled={busy || checking || selected.size === 0}
         >
           {running === "push" ? t("Pushing...") : t("Push")}
         </button>
@@ -536,7 +590,7 @@ export function SyncReposModal() {
           type="button"
           className="btn btn-primary"
           onClick={() => void run("sync")}
-          disabled={busy || selected.size === 0}
+          disabled={busy || checking || selected.size === 0}
         >
           {running === "sync" ? t("Syncing...") : t("Sync")}
         </button>

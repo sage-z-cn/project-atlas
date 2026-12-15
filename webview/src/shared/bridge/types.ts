@@ -88,6 +88,7 @@ export type CommandType =
   | "openInTerminal"
   | "getRecentCommitMessages"
   | "refreshGitState"
+  | "checkRemoteUpdates"
   | "refreshAllRepos"
   | "initializeRepository"
   | "deepScanRepos"

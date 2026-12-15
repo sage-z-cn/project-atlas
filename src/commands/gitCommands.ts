@@ -257,11 +257,24 @@ export function registerGitCommands(
     // ── Multi-repo view/title toolbar buttons (commitPanel) ──────────────
     // 复用 repoHandlers 中 webview 命令的核心实现，多仓库才显示（when 子句
     // 用 gitAtlas.multiRepo context，由 RepoRegistry.rescan 维护）。
-    // 进度反馈由 refreshAllReposImpl 内广播的 reposRefreshing 事件驱动，
+    // 进度反馈由 fetchReposImpl 内广播的 reposRefreshing 事件驱动，
     // webview 在 RepoSelector 各仓库 chip 上显示旋转 loading。
-    vscode.commands.registerCommand("git-atlas.refreshAllRepos", () =>
-      refreshAllReposImpl(ctx),
-    ),
+    // 失败不再静默：批次结束后按 failed 汇总提示一次（单个仓库的网络 /
+    // 认证错误仍写日志，但用户至少知道这一轮没查全）。
+    vscode.commands.registerCommand("git-atlas.refreshAllRepos", async () => {
+      const result = await refreshAllReposImpl(ctx);
+      if (result.failed.length === 0) {
+        return;
+      }
+      const names = result.failed.map((f) => f.name).join(", ");
+      void vscode.window.showWarningMessage(
+        vscode.l10n.t(
+          "Failed to check {0} repository(ies): {1}",
+          String(result.failed.length),
+          names,
+        ),
+      );
+    }),
     // 手动深层扫描：每个工作区根向下最多再扫 2 层目录（共 3 层路径），
     // 用于工作区根与直接子目录都没有 git 仓库的场景。扫描深度会持久化，
     // 后续重扫沿用；扫描中的动画由 RepoRegistry 广播的

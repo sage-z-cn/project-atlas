@@ -272,14 +272,28 @@ export function registerRepoHandlers(ctx: GitHandlerContext): void {
   });
 
   // ── Multi-repo batch operations (every repo, not just the active one) ──
-  // 两个 handler 都是多仓库维度操作，requireGit 只解析"当前仓库"，不适用，
+  // 这些 handler 都是多仓库维度操作，requireGit 只解析"当前仓库"，不适用，
   // 直接基于 ctx.registry 手写（与 refreshGitState 同类，自行兜底竞态）。
-  // 核心逻辑在 refreshAllReposImpl / pullAllReposImpl 中，同时供 VSCode
-  // 命令层（gitCommands.ts 的 git-atlas.refreshAllRepos / pullAllRepos，
-  // 挂 commitPanel view/title 工具栏）复用。
+  // 核心逻辑在 fetchReposImpl / refreshAllReposImpl / pullAllReposImpl 中，
+  // 同时供 VSCode 命令层（gitCommands.ts 的 git-atlas.refreshAllRepos /
+  // git-atlas.syncRepos，挂 commitPanel view/title 工具栏）复用。
 
-  // 多仓库版 refreshGitState：rescan 工作区根（识别外部 git init / 新增仓库）
-  // 后对 registry 中每个仓库 invalidateCache，再广播全局 gitStateChanged。
+  // 检查远端更新：对 repoPaths（缺省全部）执行真实 `git fetch`。
+  // 同步弹窗打开时调用它，让 ahead/behind 反映远端真实状态，而不是上次
+  // fetch 遗留的本地 remote-tracking ref。
+  // 命令名与 commit-store 的 fetchRepos（拉取仓库列表）刻意区分。
+  messageRouter.handle("checkRemoteUpdates", (params) => {
+    const repoPaths = Array.isArray(params?.repoPaths)
+      ? (params.repoPaths as unknown[]).filter(
+          (p): p is string => typeof p === "string" && p.length > 0,
+        )
+      : undefined;
+    const rescan = params?.rescan === true;
+    return fetchReposImpl(ctx, repoPaths, { rescan });
+  });
+
+  // 多仓库版 refreshGitState：先对已知仓库 fetch（点击后立即可见进度），
+  // 再 rescan 工作区根（识别外部 git init / 新增仓库），最后补一轮新增仓库。
   messageRouter.handle("refreshAllRepos", () => refreshAllReposImpl(ctx));
 
   // 逐仓库 pull 当前分支（--autostash），返回 { pulled, skipped, failed }。
@@ -345,74 +359,297 @@ async function resolveAheadBehind(
   return null;
 }
 
-/**
- * Core implementation of the multi-repo "refresh all" operation, shared by the
- * `refreshAllRepos` webview handler and the `git-atlas.refreshAllRepos`
- * view/title command. rescan 工作区根（识别外部 git init / 新增仓库）后逐仓库
- * 执行真实 `git fetch`，有界并发（上限 FETCH_CONCURRENCY）：fetch 是纯读
- * 操作，只更新远端引用，不碰工作区 / index，仓库间无锁冲突，无需像
- * pullAllReposImpl 那样严格串行；限并发是为防同远端限流与进程数爆炸。
- * 每个仓库 fetch 期间经 withRepoRefreshing 广播 reposRefreshing 快照，
- * webview 在该仓库 chip 上显示独立 loading。无 remote 的仓库直接跳过；
- * 单仓库失败（网络 / 认证 / ...）不中断批次，仅记日志。结束后失效全部
- * 缓存并广播一次全局 gitStateChanged。
- */
-// 批量 refresh 进行中标志：重复触发（连点工具栏按钮）时直接返回，
-// 避免两批并发 fetch 浪费网络。
-let refreshAllInProgress = false;
+/** Per-repo failure entry returned by {@link fetchReposImpl}. */
+export interface RepoFetchFailure {
+  repoPath: string;
+  name: string;
+  error: string;
+}
 
-// 单批同时进行的 git fetch 上限：fetch 纯读无锁冲突，但仍要防同远端
-// 限流与瞬间起大量 git 进程。
+/** Result shape of {@link fetchReposImpl} (fetched/skipped hold repoPath). */
+export interface RepoFetchResult {
+  success: true;
+  fetched: string[];
+  /** 无 remote 的仓库 —— 无从 fetch，不是失败。 */
+  skipped: string[];
+  failed: RepoFetchFailure[];
+}
+
+// 单批同时进行的 git fetch 上限：fetch 纯读无锁冲突（只更新 remote-tracking
+// ref，不碰工作区 / index），无需像 pullAllReposImpl 那样严格串行；限并发
+// 是为防同远端限流与瞬间起大量 git 进程。
 const FETCH_CONCURRENCY = 4;
 
-export async function refreshAllReposImpl(
-  ctx: GitHandlerContext,
-): Promise<{ success: true }> {
-  const { registry, messageRouter } = ctx;
-  if (refreshAllInProgress) {
-    return { success: true as const };
+// 在途 fetch 批次计数：>0 即「远端检查中」。用计数而非布尔，并发批次
+// （弹窗自动检查 + 工具栏刷新）不会互相提前清除状态。每次 0↔非0 跨越广播
+// remoteCheckStateChanged，webview 据此禁用「拉取 / 推送 / 同步」——
+// pull 内部会先 fetch，与并发 fetch 撞在一起会争抢 refs/remotes/** 锁文件。
+let activeFetchBatches = 0;
+
+function beginFetchBatch(ctx: GitHandlerContext): void {
+  activeFetchBatches += 1;
+  if (activeFetchBatches === 1) {
+    ctx.messageRouter.broadcastEvent("remoteCheckStateChanged", {
+      checking: true,
+    });
   }
-  refreshAllInProgress = true;
+}
+
+function endFetchBatch(ctx: GitHandlerContext): void {
+  activeFetchBatches = Math.max(0, activeFetchBatches - 1);
+  if (activeFetchBatches === 0) {
+    ctx.messageRouter.broadcastEvent("remoteCheckStateChanged", {
+      checking: false,
+    });
+  }
+}
+
+// ── 批量操作的 in-flight 合并 ───────────────────────────────────────────────
+// 键 = `<op>:<参与仓库集合>`（缺省 / 全量用 "*"）：同键的并发请求共享一个
+// Promise，不同键（如全量检查 vs 新增仓库补 fetch）各自成批，不会互相拿到
+// 对方的结论。按集合分键是必需的——若只用一个全局槽位，子集请求会拿到别批的
+// 结果，前端把它当全量结论落盘（失败表被覆盖）。同样的分键思路见
+// getRepoStatuses 的 incrementalInFlight。
+// 用 Promise 而非布尔标志：重复触发（连点工具栏按钮 / 弹窗重开）能拿到本批
+// 真实结论，而不是一个假的"已成功"空结果。
+interface BatchGate {
+  /**
+   * 同键并发请求共享一个 Promise，且**跨键全局串行**：新批次排在上一批之后。
+   *
+   * 所有会写远端引用的操作（fetch / pull / push）共用同一个 gate 实例，因此
+   * 彼此严格串行：`git pull` 内部先 fetch，`git push` 会更新 refs/remotes/**，
+   * 与另一批撞在一起会争抢 refs/remotes/** 或 index 的锁文件。键不同不代表
+   * 仓库集合不重叠（弹窗全量检查 vs 工具栏的新增仓库补 fetch 就重叠）。
+   *
+   * key 必须带操作前缀（见 {@link batchKey}）：共用 gate 意味着键在各操作间
+   * 共享命名空间，不加前缀会让 `pull(A)` 直接拿到在途 `fetch(A)` 的 Promise。
+   */
+  joinSerial<R>(key: string, run: () => Promise<R>): Promise<R>;
+}
+
+function createBatchGate(): BatchGate {
+  const inFlight = new Map<string, Promise<unknown>>();
+  // 队尾：所有批次按登记顺序串行执行。
+  let tail: Promise<unknown> = Promise.resolve();
+  return {
+    joinSerial<R>(key: string, run: () => Promise<R>): Promise<R> {
+      const existing = inFlight.get(key);
+      if (existing) {
+        return existing as Promise<R>;
+      }
+      const started = tail.then(() => run());
+      const tracked = started.finally(() => {
+        inFlight.delete(key);
+      });
+      // 队尾吞掉异常，避免一次失败卡死后续所有批次；调用方仍拿到原始 rejection。
+      tail = tracked.catch(() => undefined);
+      inFlight.set(key, tracked);
+      return tracked;
+    },
+  };
+}
+
+/**
+ * 批量操作 in-flight 合并键：`<op>:<仓库集合>`。
+ *
+ * 集合部分是 repoPaths 排序去重后拼接，缺省（全部）用 "*"；op 前缀把四种入口
+ * （fetch / pull / push / refreshAll）隔开，避免共用 gate 时互相命中对方的
+ * 在途批次。
+ */
+function batchKey(op: "fetch" | "pull" | "push" | "refreshAll", repoPaths?: string[]): string {
+  const scope =
+    !repoPaths || repoPaths.length === 0
+      ? "*"
+      : [...new Set(repoPaths)].sort().join("\n");
+  return `${op}:${scope}`;
+}
+
+/** fetch / pull / push 共用的串行队列（都写远端引用，不能并行）。 */
+const remoteOpsGate = createBatchGate();
+
+/**
+ * 对 registry 中的仓库执行真实 `git fetch`，检查远端是否有新提交。
+ *
+ * 这是多仓库 fetch 的唯一实现：`checkRemoteUpdates` webview handler（同步弹窗
+ * 打开时自动检查）、`refreshAllRepos` handler / `git-atlas.refreshAllRepos`
+ * 命令（先重扫再 fetch）都走这里，只有一份网络逻辑、一份进度与一份失败上报。
+ *
+ * - `repoPaths` 缺省 = registry 中全部仓库；未知路径自然被忽略。
+ * - `rescan` 为 true 时先重扫工作区根（识别外部 git init / 新增仓库）。
+ * - 有界并发（上限 FETCH_CONCURRENCY），每个仓库经 withRepoRefreshing 广播
+ *   reposRefreshing 快照，webview 在该仓库 chip 上显示独立 loading。
+ * - 无 remote 的仓库进 `skipped`；单仓库失败（网络 / 认证 / ...）不中断批次，
+ *   记入 `failed` 并写日志。
+ * - 结束后失效全部缓存，广播 reposFetched（本批结论，供同步弹窗结算）与一次
+ *   全局 gitStateChanged（徽章 / 面板刷新）；`broadcast: false` 的内部轮次两者
+ *   都不发，由外层用合并后的结论统一广播一次。
+ */
+export async function fetchReposImpl(
+  ctx: GitHandlerContext,
+  repoPaths?: string[],
+  opts?: { rescan?: boolean; broadcast?: boolean },
+): Promise<RepoFetchResult> {
+  // 内部轮次（broadcast: false，由 refreshAllRepos 两段式调用）直接执行：
+  // 它已经在 remoteOpsGate 内串行，再走一次 joinSerial 会排到自己的队尾后面
+  // —— 自等待死锁。同时内部轮次也不需要与其它请求合并（外层已合并）。
+  if (opts?.broadcast === false) {
+    return runFetchBatch(ctx, repoPaths, opts);
+  }
+  // 走共用的串行队列：fetch 虽然不碰 index，但同一仓库的并发 fetch 会争抢
+  // refs/remotes/** 的锁文件；两组集合是否重叠在键层面看不出来（弹窗全量检查
+  // vs 工具栏刷新的新增仓库补 fetch 就重叠）。
+  return remoteOpsGate.joinSerial(batchKey("fetch", repoPaths), () =>
+    runFetchBatch(ctx, repoPaths, opts),
+  );
+}
+
+/** {@link fetchReposImpl} 的实际执行体（已由外层做 in-flight 合并）。 */
+async function runFetchBatch(
+  ctx: GitHandlerContext,
+  repoPaths: string[] | undefined,
+  opts: { rescan?: boolean; broadcast?: boolean } | undefined,
+): Promise<RepoFetchResult> {
+  beginFetchBatch(ctx);
   try {
-    await registry.whenReady; // 手写 handler 自行兜底首批请求竞态
+    return await doFetchBatch(ctx, repoPaths, opts);
+  } finally {
+    endFetchBatch(ctx);
+  }
+}
+
+/** {@link runFetchBatch} 的实体（已由外层维护远端检查中状态）。 */
+async function doFetchBatch(
+  ctx: GitHandlerContext,
+  repoPaths: string[] | undefined,
+  opts: { rescan?: boolean; broadcast?: boolean } | undefined,
+): Promise<RepoFetchResult> {
+  const { registry, messageRouter } = ctx;
+  await registry.whenReady; // 手写 handler 自行兜底首批请求竞态
+  if (opts?.rescan) {
     const roots = (vscode.workspace.workspaceFolders ?? []).map(
       (f) => f.uri.fsPath,
     );
     await registry.rescan(roots); // 识别外部 git init / 新增仓库
-    // 有界并发 fetch（worker 抢占式领取任务）：同时最多 FETCH_CONCURRENCY
-    // 个仓库在拉取，每个仓库 fetch 期间其 chip 独立旋转 loading。
-    const repos = registry.getAll();
-    let next = 0;
-    const fetchWorker = async (): Promise<void> => {
-      while (next < repos.length) {
-        const svc = repos[next++];
-        try {
-          if (!(await svc.hasRemote())) {
-            continue;
-          }
-          await withRepoRefreshing(ctx, [svc.cwd], () => svc.fetch());
-        } catch (err) {
-          console.error(
-            `[Git Atlas] refreshAllRepos: fetch failed for ${svc.cwd}:`,
-            err,
-          );
-        }
-      }
-    };
-    await Promise.all(
-      Array.from(
-        { length: Math.min(FETCH_CONCURRENCY, repos.length) },
-        () => fetchWorker(),
-      ),
-    );
-    for (const svc of registry.getAll()) {
-      svc.invalidateCache();
-    }
-    messageRouter.broadcastEvent("gitStateChanged", { scope: "all" });
-    return { success: true };
-  } finally {
-    refreshAllInProgress = false;
   }
+  const filter = repoPaths ? new Set(repoPaths) : null;
+  const nameByPath = new Map(
+    registry.getRepoInfos().map((info) => [info.path, info.name] as const),
+  );
+  const repos = registry
+    .getAll()
+    .filter((svc) => !filter || filter.has(svc.cwd));
+  const fetched: string[] = [];
+  const skipped: string[] = [];
+  const failed: RepoFetchFailure[] = [];
+  // worker 抢占式领取任务：同时最多 FETCH_CONCURRENCY 个仓库在 fetch，
+  // 每个仓库 fetch 期间其 chip 独立旋转 loading。
+  let next = 0;
+  const fetchWorker = async (): Promise<void> => {
+    while (next < repos.length) {
+      const svc = repos[next++];
+      try {
+        if (!(await svc.hasRemote())) {
+          skipped.push(svc.cwd);
+          continue;
+        }
+        await withRepoRefreshing(ctx, [svc.cwd], () => svc.fetch());
+        fetched.push(svc.cwd);
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        failed.push({
+          repoPath: svc.cwd,
+          name: nameByPath.get(svc.cwd) ?? svc.cwd,
+          error,
+        });
+        console.error(
+          `[Git Atlas] checkRemoteUpdates: fetch failed for ${svc.cwd}:`,
+          error,
+        );
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(FETCH_CONCURRENCY, repos.length) }, () =>
+      fetchWorker(),
+    ),
+  );
+  for (const svc of registry.getAll()) {
+    svc.invalidateCache();
+  }
+  const result: RepoFetchResult = { success: true, fetched, skipped, failed };
+  // broadcast: false —— 内部轮次（refreshAllRepos 的两段式 fetch）不广播结算
+  // 事件，由外层用合并后的结论统一广播一次，避免弹窗收到两轮半成品结果。
+  // gitStateChanged 同理：全局事件会让 commit-store 的合并窗口再跑一次全量
+  // fetchRepoStatuses，两段式里发两次等于白跑一遍。
+  if (opts?.broadcast !== false) {
+    messageRouter.broadcastEvent("reposFetched", result);
+    messageRouter.broadcastEvent("gitStateChanged", { scope: "all" });
+  }
+  return result;
+}
+
+/**
+ * 多仓库「刷新全部仓库」：先对已知仓库 fetch（点击后立即可见进度），再
+ * rescan 工作区根，最后补一轮本批新发现的仓库（它们的 remote-tracking ref
+ * 还从未 fetch 过，behind 恒为旧值/空）。
+ *
+ * 顺序刻意与旧实现相反：旧实现先 `rescan` 再统一 fetch，大工作区里扫盘
+ * （深层扫描持久化后可达 3 层）会阻塞全部网络进度。fetch 与 rescan 之间
+ * 无数据依赖，拆开只为让首帧反馈更早。
+ *
+ * 连点工具栏按钮时共享同一批（同一 gate 键），不会重复扫盘 / 重复 fetch /
+ * 重复弹失败提示。
+ */
+export async function refreshAllReposImpl(
+  ctx: GitHandlerContext,
+): Promise<RepoFetchResult> {
+  return remoteOpsGate.joinSerial(batchKey("refreshAll"), async () => {
+    // 两段式内部会各自 begin/end fetch 批次；外层再包一层，避免阶段切换时
+    // 计数归零导致「检查中」闪烁一次。
+    beginFetchBatch(ctx);
+    try {
+      return await runRefreshAllBatch(ctx);
+    } finally {
+      endFetchBatch(ctx);
+    }
+  });
+}
+
+/** {@link refreshAllReposImpl} 的实际执行体（已由外层做 in-flight 合并）。 */
+async function runRefreshAllBatch(
+  ctx: GitHandlerContext,
+): Promise<RepoFetchResult> {
+  const { registry, messageRouter } = ctx;
+  await registry.whenReady;
+  const before = new Set(registry.getRepoInfos().map((info) => info.path));
+  // 两段式 fetch 都不自行广播，末尾用合并结果统一广播一次。
+  const first = await fetchReposImpl(ctx, undefined, {
+    rescan: false,
+    broadcast: false,
+  });
+  const roots = (vscode.workspace.workspaceFolders ?? []).map(
+    (f) => f.uri.fsPath,
+  );
+  await registry.rescan(roots);
+  const added = registry
+    .getRepoInfos()
+    .map((info) => info.path)
+    .filter((path) => !before.has(path));
+  const second =
+    added.length === 0
+      ? null
+      : await fetchReposImpl(ctx, added, { rescan: false, broadcast: false });
+  const result: RepoFetchResult = second
+    ? {
+        success: true,
+        fetched: [...first.fetched, ...second.fetched],
+        skipped: [...first.skipped, ...second.skipped],
+        failed: [...first.failed, ...second.failed],
+      }
+    : first;
+  messageRouter.broadcastEvent("reposFetched", result);
+  messageRouter.broadcastEvent("gitStateChanged", { scope: "all" });
+  return result;
 }
 
 /** Per-repo failure entry returned by {@link pullAllReposImpl}. */
@@ -445,72 +682,75 @@ export interface PullAllReposResult {
  * cache is invalidated and one global gitStateChanged is broadcast so all
  * webview views refresh.
  */
-// 批量 pull 进行中标志：重复触发（连点工具栏按钮）时直接返回空结果，
-// 避免两个批次对同一仓库并发 git pull 争抢 index.lock 产生假失败。
-let pullAllInProgress = false;
-
+// 进行中的批量 pull：同键（参与仓库集合）的并发请求共享同一个 Promise，
+// 连点工具栏按钮不会对同一仓库并发 git pull 争抢 index.lock，且调用方拿到
+// 的是本批真实结论（而不是一个假的空成功结果）。
+// 走共用的串行队列：git pull 内部先 fetch，与在途 fetch / push 撞在一起会
+// 争抢 refs/remotes/** 与 index 的锁文件。
 export async function pullAllReposImpl(
   ctx: GitHandlerContext,
   repoPaths?: string[],
 ): Promise<PullAllReposResult> {
+  return remoteOpsGate.joinSerial(batchKey("pull", repoPaths), () =>
+    runPullBatch(ctx, repoPaths),
+  );
+}
+
+/** {@link pullAllReposImpl} 的实际执行体（已由外层做 in-flight 合并）。 */
+async function runPullBatch(
+  ctx: GitHandlerContext,
+  repoPaths?: string[],
+): Promise<PullAllReposResult> {
   const { registry, messageRouter } = ctx;
-  if (pullAllInProgress) {
-    return { success: true as const, pulled: [], skipped: [], failed: [] };
-  }
-  pullAllInProgress = true;
-  try {
-    return await withProgress(ctx, async () => {
-      await registry.whenReady;
-      const filter = repoPaths ? new Set(repoPaths) : null;
-      const nameByPath = new Map(
-        registry.getRepoInfos().map((info) => [info.path, info.name] as const),
-      );
-      const pulled: string[] = [];
-      const skipped: string[] = [];
-      const failed: PullAllReposFailure[] = [];
-      for (const svc of registry.getAll()) {
-        if (filter && !filter.has(svc.cwd)) {
+  return withProgress(ctx, async () => {
+    await registry.whenReady;
+    const filter = repoPaths ? new Set(repoPaths) : null;
+    const nameByPath = new Map(
+      registry.getRepoInfos().map((info) => [info.path, info.name] as const),
+    );
+    const pulled: string[] = [];
+    const skipped: string[] = [];
+    const failed: PullAllReposFailure[] = [];
+    for (const svc of registry.getAll()) {
+      if (filter && !filter.has(svc.cwd)) {
+        continue;
+      }
+      try {
+        if (!(await svc.hasRemote())) {
+          skipped.push(svc.cwd);
           continue;
         }
-        try {
-          if (!(await svc.hasRemote())) {
-            skipped.push(svc.cwd);
-            continue;
-          }
-          // 有 remote 但当前分支无 upstream（新建分支未 push -u；detached
-          // HEAD 的伪分支名以 "(" 开头）时 git pull 必然报 "no tracking
-          // information"，提前归入 skipped 而非误报 failed。getBranches 有
-          // 5s 缓存，批量场景下开销可忽略。
-          const cur = (await svc.getBranches()).find((b) => b.isCurrent);
-          if (!cur || !cur.upstream || cur.name.startsWith("(")) {
-            skipped.push(svc.cwd);
-            continue;
-          }
-          await svc.pull(); // 成功时 pull 内部已自行 invalidateCache
-          pulled.push(svc.cwd);
-        } catch (err) {
-          const error = err instanceof Error ? err.message : String(err);
-          failed.push({
-            repoPath: svc.cwd,
-            name: nameByPath.get(svc.cwd) ?? svc.cwd,
-            error,
-          });
-          console.error(
-            `[Git Atlas] pullAllRepos: pull failed for ${svc.cwd}:`,
-            error,
-          );
+        // 有 remote 但当前分支无 upstream（新建分支未 push -u；detached
+        // HEAD 的伪分支名以 "(" 开头）时 git pull 必然报 "no tracking
+        // information"，提前归入 skipped 而非误报 failed。getBranches 有
+        // 5s 缓存，批量场景下开销可忽略。
+        const cur = (await svc.getBranches()).find((b) => b.isCurrent);
+        if (!cur || !cur.upstream || cur.name.startsWith("(")) {
+          skipped.push(svc.cwd);
+          continue;
         }
+        await svc.pull(); // 成功时 pull 内部已自行 invalidateCache
+        pulled.push(svc.cwd);
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        failed.push({
+          repoPath: svc.cwd,
+          name: nameByPath.get(svc.cwd) ?? svc.cwd,
+          error,
+        });
+        console.error(
+          `[Git Atlas] pullAllRepos: pull failed for ${svc.cwd}:`,
+          error,
+        );
       }
-      // 兜底清缓存：skipped/failed 仓库没走 pull 内部的 invalidateCache。
-      for (const svc of registry.getAll()) {
-        svc.invalidateCache();
-      }
-      messageRouter.broadcastEvent("gitStateChanged", { scope: "all" });
-      return { success: true as const, pulled, skipped, failed };
-    });
-  } finally {
-    pullAllInProgress = false;
-  }
+    }
+    // 兜底清缓存：skipped/failed 仓库没走 pull 内部的 invalidateCache。
+    for (const svc of registry.getAll()) {
+      svc.invalidateCache();
+    }
+    messageRouter.broadcastEvent("gitStateChanged", { scope: "all" });
+    return { success: true as const, pulled, skipped, failed };
+  });
 }
 
 /** Per-repo failure entry returned by {@link pushAllReposImpl}. */
@@ -528,10 +768,7 @@ export interface PushAllReposResult {
   failed: PushAllReposFailure[];
 }
 
-// 批量 push 进行中标志：重复触发（连点弹窗确认）时直接返回空结果，
-// 避免两个批次对同一仓库并发 git push 争锁产生假失败。
-let pushAllInProgress = false;
-
+// 进行中的批量 push：同键（参与仓库集合）的并发请求共享同一个 Promise。
 /**
  * Core implementation of the multi-repo "push selected" operation, shared by
  * the `pushAllRepos` webview handler (sync dialog "push" action). Pushes the
@@ -547,60 +784,64 @@ export async function pushAllReposImpl(
   ctx: GitHandlerContext,
   repoPaths?: string[],
 ): Promise<PushAllReposResult> {
+  // 同 pull：push 会更新 refs/remotes/**，与另一批 push / fetch 重叠时争锁，
+  // 因此共用同一个串行队列。
+  return remoteOpsGate.joinSerial(batchKey("push", repoPaths), () =>
+    runPushBatch(ctx, repoPaths),
+  );
+}
+
+/** {@link pushAllReposImpl} 的实际执行体（已由外层做 in-flight 合并）。 */
+async function runPushBatch(
+  ctx: GitHandlerContext,
+  repoPaths?: string[],
+): Promise<PushAllReposResult> {
   const { registry, messageRouter } = ctx;
-  if (pushAllInProgress) {
-    return { success: true as const, pushed: [], skipped: [], failed: [] };
-  }
-  pushAllInProgress = true;
-  try {
-    return await withProgress(ctx, async () => {
-      await registry.whenReady;
-      const filter = repoPaths ? new Set(repoPaths) : null;
-      const nameByPath = new Map(
-        registry.getRepoInfos().map((info) => [info.path, info.name] as const),
-      );
-      const pushed: string[] = [];
-      const skipped: string[] = [];
-      const failed: PushAllReposFailure[] = [];
-      for (const svc of registry.getAll()) {
-        if (filter && !filter.has(svc.cwd)) {
+  return withProgress(ctx, async () => {
+    await registry.whenReady;
+    const filter = repoPaths ? new Set(repoPaths) : null;
+    const nameByPath = new Map(
+      registry.getRepoInfos().map((info) => [info.path, info.name] as const),
+    );
+    const pushed: string[] = [];
+    const skipped: string[] = [];
+    const failed: PushAllReposFailure[] = [];
+    for (const svc of registry.getAll()) {
+      if (filter && !filter.has(svc.cwd)) {
+        continue;
+      }
+      try {
+        if (!(await svc.hasRemote())) {
+          skipped.push(svc.cwd);
           continue;
         }
-        try {
-          if (!(await svc.hasRemote())) {
-            skipped.push(svc.cwd);
-            continue;
-          }
-          const cur = (await svc.getBranches()).find((b) => b.isCurrent);
-          // detached HEAD 的伪分支名以 "(" 开头，无法作为 push 源。
-          if (!cur || cur.name.startsWith("(")) {
-            skipped.push(svc.cwd);
-            continue;
-          }
-          await svc.push(cur.name, false);
-          pushed.push(svc.cwd);
-        } catch (err) {
-          const error = err instanceof Error ? err.message : String(err);
-          failed.push({
-            repoPath: svc.cwd,
-            name: nameByPath.get(svc.cwd) ?? svc.cwd,
-            error,
-          });
-          console.error(
-            `[Git Atlas] pushAllRepos: push failed for ${svc.cwd}:`,
-            error,
-          );
+        const cur = (await svc.getBranches()).find((b) => b.isCurrent);
+        // detached HEAD 的伪分支名以 "(" 开头，无法作为 push 源。
+        if (!cur || cur.name.startsWith("(")) {
+          skipped.push(svc.cwd);
+          continue;
         }
+        await svc.push(cur.name, false);
+        pushed.push(svc.cwd);
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        failed.push({
+          repoPath: svc.cwd,
+          name: nameByPath.get(svc.cwd) ?? svc.cwd,
+          error,
+        });
+        console.error(
+          `[Git Atlas] pushAllRepos: push failed for ${svc.cwd}:`,
+          error,
+        );
       }
-      // 兜底清缓存：skipped/failed 仓库没走 push 内部的 invalidateCache。
-      for (const svc of registry.getAll()) {
-        svc.invalidateCache();
-      }
-      messageRouter.broadcastEvent("gitStateChanged", { scope: "all" });
-      messageRouter.broadcastEvent("commitStateChanged", {});
-      return { success: true as const, pushed, skipped, failed };
-    });
-  } finally {
-    pushAllInProgress = false;
-  }
+    }
+    // 兜底清缓存：skipped/failed 仓库没走 push 内部的 invalidateCache。
+    for (const svc of registry.getAll()) {
+      svc.invalidateCache();
+    }
+    messageRouter.broadcastEvent("gitStateChanged", { scope: "all" });
+    messageRouter.broadcastEvent("commitStateChanged", {});
+    return { success: true as const, pushed, skipped, failed };
+  });
 }
