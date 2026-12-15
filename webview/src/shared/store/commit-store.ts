@@ -94,16 +94,7 @@ interface CommitStore {
    * repo B and would otherwise overwrite repo B's changes with repo A's.
    */
   repoSeq: number;
-  /**
-   * Monotonic counter bumped every time commit / commitAndPush clears the
-   * commit message (and on repoChanged). Long-running async producers that
-   * write back into commitMessage (AI generate, amend load) capture this value
-   * before awaiting and, after the await, drop their result when it changed —
-   * i.e. a commit landed in the meantime. Without this, an AI request
-   * resolving after a successful commit would re-fill the textarea with the
-   * just-committed message.
-   */
-  commitEpoch: number;
+
   /**
    * 发起中的 commit / commitAndPush 的关联 id。host 在 `git commit` 成功后
    * 广播 `commitLanded{clientOpId}`；webview 匹配后立刻清空提交信息并刷新
@@ -272,7 +263,16 @@ interface CommitStore {
   showRepoSuccessFlash: (repoPath?: string, ms?: number) => void;
   // AI commit message 生成
   aiGenerating: boolean;
-  /** 用户已请求取消当前生成（generateCommitMessage 的 catch 据此跳过错误提示）。 */
+  /**
+   * 当前仓库在途生成请求的发起时间戳（ms）；null = 当前仓库无在途生成。
+   * 生成状态按仓库隔离：A 的生成不应阻塞 B 的生成按钮，B 的完成也不该
+   * 清掉 A 的生成态；切回 A 时组件据此恢复计时而不是从 0 重算。
+   */
+  aiGeneratingSince: number | null;
+  /**
+   * 当前仓库是否已被用户请求取消生成。按仓库隔离的视图字段：只反映
+   * 「当前仓库」的取消状态，切仓时由 syncAiGeneratingForRepo 重新结算。
+   */
   aiCancelling: boolean;
   aiConfigured: boolean;
   aiApiUrl: string;
@@ -291,7 +291,7 @@ interface CommitStore {
   fetchGitConfig: () => Promise<void>;
   fetchAiConfig: () => Promise<void>;
   generateCommitMessage: () => Promise<void>;
-  /** 取消进行中的 AI 生成。 */
+  /** 取消当前仓库进行中的 AI 生成（只中止本仓库的在途请求）。 */
   cancelCommitMessage: () => Promise<void>;
   setCommitListStyle: (style: "vscode" | "jetbrains") => Promise<void>;
   setCommitBadgeMode: (mode: "total" | "current" | "off") => Promise<void>;
@@ -456,6 +456,16 @@ interface CommitStore {
  */
 let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
+/**
+ * 输入框内容当前归属的仓库（draft 的所有权标记）。
+ *
+ * commitMessage 是全局单值，切换仓库时会被清空并异步回填。只有「归属
+ * 标记 === 当前仓库」时，输入框内容才真的代表该仓库的草稿；否则它只是
+ * 切换过程中的中间态（空串或尚未回填的旧值），把它当草稿落盘会删掉/覆盖
+ * 目标仓库已存的草稿。切仓时先落盘再清空，正是靠这个标记区分两者。
+ */
+let draftOwnerRepoPath: string | null = null;
+
 function scheduleDraftSave(repoPath: string | null, message: string): void {
   if (!repoPath) return;
   if (draftSaveTimer) clearTimeout(draftSaveTimer);
@@ -472,6 +482,27 @@ function flushDraftSave(repoPath: string | null, message: string): void {
   }
   if (!repoPath) return;
   void bridge.request("saveCommitDraft", { repoPath, message }).catch(() => {});
+}
+
+/**
+ * 切换仓库前的草稿落盘：仅当输入框内容确实属于 outgoingRepo 时才写回。
+ *
+ * 切换过程中 commitMessage 可能是空串（尚未回填新仓库草稿），无条件落盘
+ * 会把目标仓库已有的草稿删掉 —— 这是「切仓后提交信息丢失」的主因之一。
+ */
+function flushDraftSaveIfOwned(
+  outgoingRepo: string | null,
+  message: string,
+): void {
+  if (!outgoingRepo || draftOwnerRepoPath !== outgoingRepo) {
+    // 不属于该仓库：只取消未到期的防抖写入，不写任何内容。
+    if (draftSaveTimer) {
+      clearTimeout(draftSaveTimer);
+      draftSaveTimer = null;
+    }
+    return;
+  }
+  flushDraftSave(outgoingRepo, message);
 }
 
 /**
@@ -566,6 +597,70 @@ function nextCommitOpId(): string {
 }
 
 /**
+ * 每个仓库的 AI 生成在途记录（repoPath -> 状态）。
+ *
+ * 单槽位状态在多仓库下必然错乱：A 在生成时切到 B，B 的按钮会一直卡在
+ * 「生成中」，B 的完成又会清掉 A 的状态；「取消」是全局标记时，在 A 取消
+ * 会让 B 的真实失败被当成用户取消而静默吞掉。因此生成态、取消标记全部
+ * 按仓库分键，store 只暴露「当前仓库」的视图（aiGenerating /
+ * aiGeneratingSince / aiCancelling），切仓时由 syncAiGeneratingForRepo
+ * 重新结算。
+ *
+ * repoPath 为 null（无活动仓库）时用空串作键，语义为「无仓库可生成」。
+ */
+interface AiGenerationState {
+  /** 发起时间戳（ms），组件据此恢复已用时间而不是从 0 重算。 */
+  since: number;
+  /** 该仓库的生成已被用户请求取消（catch 据此跳过错误提示）。 */
+  cancelling: boolean;
+}
+
+const aiInFlightRepos = new Map<string, AiGenerationState>();
+
+/** 生成状态键：null 归一为空串，与 Map 的 string 键对齐。 */
+function aiRepoKey(repoPath: string | null): string {
+  return repoPath ?? "";
+}
+
+/** 把当前仓库的生成状态写回 store 视图（切仓 / 发起 / 结算后调用）。 */
+function syncAiGeneratingForRepo(): void {
+  const state = useCommitStore.getState();
+  const record = aiInFlightRepos.get(aiRepoKey(state.currentRepoPath));
+  const since = record?.since ?? null;
+  const cancelling = record?.cancelling ?? false;
+  if (state.aiGeneratingSince === since && state.aiCancelling === cancelling) {
+    return;
+  }
+  useCommitStore.setState({
+    aiGenerating: since !== null,
+    aiGeneratingSince: since,
+    aiCancelling: cancelling,
+  });
+}
+
+/**
+ * 各仓库的提交纪元（repoPath -> 单调计数）。提交真正落地并清空输入框时递增。
+ *
+ * 长耗时异步产出方（AI 生成、amend 回填）在发起时记录该仓库的纪元，await
+ * 返回后若纪元已变即丢弃结果 —— 期间该仓库的提交已落地，输入框已被清空，
+ * 不能再把「刚提交掉的文案」填回去。
+ *
+ * 按仓库分键是必需的：全局单值时，在 A 生成期间去 B 提交会把 A 的结果一并
+ * 判废；反过来切仓本身也不该递增纪元（切仓已由 repoSeq / currentRepoPath
+ * 覆盖），否则切走再切回就丢掉 A 仍在途的合法结果。
+ */
+const commitEpochs = new Map<string, number>();
+
+function commitEpochFor(repoPath: string | null): number {
+  return commitEpochs.get(aiRepoKey(repoPath)) ?? 0;
+}
+
+function bumpCommitEpoch(repoPath: string | null): void {
+  const key = aiRepoKey(repoPath);
+  commitEpochs.set(key, (commitEpochs.get(key) ?? 0) + 1);
+}
+
+/**
  * `git commit` 已确认落地：若输入框内容仍是本次提交文案则清空 + 刷草稿 +
  * 刷新更改列表；用户在等待期间改过则只结束关联、保留新输入。
  * 幂等：commitLanded 与 response 兜底都可调用；第二次因 pending 已空而 no-op。
@@ -589,8 +684,12 @@ async function settleCommitMessageAfterCommit(
   useCommitStore.setState({
     commitMessage: "",
     amend: false,
-    commitEpoch: useCommitStore.getState().commitEpoch + 1,
   });
+  // 该仓库的提交已落地：递增其纪元，让在途的 AI 生成 / amend 回填结果作废。
+  bumpCommitEpoch(state.currentRepoPath);
+  // 提交已落地，草稿必须删掉（空串 = 删除该仓库的键）。这条路径不经过
+  // flushDraftSaveIfOwned：清空是提交的结果，不是切仓的中间态。
+  draftOwnerRepoPath = null;
   flushDraftSave(state.currentRepoPath, "");
   await useCommitStore.getState().fetchChanges();
 }
@@ -610,7 +709,6 @@ export const useCommitStore = create<CommitStore>((set, get) => ({
   currentRepoPath: null,
   repos: [],
   repoSeq: 0,
-  commitEpoch: 0,
   pendingCommitOpId: null,
   submittedCommitMessage: null,
   repoStatuses: {},
@@ -715,6 +813,7 @@ export const useCommitStore = create<CommitStore>((set, get) => ({
     }, ms);
   },
   aiGenerating: false,
+  aiGeneratingSince: null,
   aiCancelling: false,
   aiConfigured: false,
   aiApiUrl: "",
@@ -929,6 +1028,8 @@ export const useCommitStore = create<CommitStore>((set, get) => ({
 
   setCommitMessage(msg: string) {
     set({ commitMessage: msg });
+    // 用户输入使内容归属当前仓库：此后切仓才允许把它当作该仓库的草稿落盘。
+    draftOwnerRepoPath = get().currentRepoPath;
     scheduleDraftSave(get().currentRepoPath, msg);
   },
 
@@ -936,12 +1037,17 @@ export const useCommitStore = create<CommitStore>((set, get) => ({
     const repoPath = get().currentRepoPath;
     if (!repoPath) return;
     const mySeq = get().repoSeq;
+    // 发起时的输入框内容：切仓后用户可能在新仓库里立刻开始打字，草稿响应
+    // 迟到时必须丢弃，否则会把刚敲的字覆盖成新仓库的旧草稿（或空串）。
+    const messageAtIssue = get().commitMessage;
     try {
       const result = (await bridge.request("getCommitDraft", { repoPath })) as {
         message?: string;
       };
       if (mySeq !== get().repoSeq) return; // 期间 repo 已切换，丢弃过期结果
+      if (get().commitMessage !== messageAtIssue) return; // 期间用户已输入，保留用户输入
       // 直接 set，不走 setCommitMessage（刚从缓存读出，无需回写）
+      draftOwnerRepoPath = repoPath;
       set({ commitMessage: result?.message ?? "" });
     } catch {
       // ignore
@@ -951,15 +1057,21 @@ export const useCommitStore = create<CommitStore>((set, get) => ({
   setAmend(amend: boolean) {
     set({ amend });
     if (amend) {
-      // Load last commit message
-      const startEpoch = get().commitEpoch;
+      // Load last commit message for the CURRENT repo — captured up front so a
+      // switch during the request can be detected (the host resolves the repo
+      // at request time, so a late response belongs to the old repo).
+      const repoPath = get().currentRepoPath;
+      const startEpoch = commitEpochFor(repoPath);
       void (async () => {
         try {
           const result = (await bridge.request("getAmendMessage", {
-            repoPath: get().currentRepoPath,
+            repoPath,
           })) as { message: string };
-          // Drop if a commit cleared the message while this was in flight.
-          if (get().commitEpoch !== startEpoch) return;
+          // Repo switched while in flight → the message belongs to the old repo.
+          if (get().currentRepoPath !== repoPath) return;
+          // A commit landed in this repo while in flight → textarea was cleared;
+          // do not re-fill it with the just-committed message.
+          if (commitEpochFor(repoPath) !== startEpoch) return;
           if (result?.message) {
             get().setCommitMessage(result.message);
           }
@@ -1747,26 +1859,32 @@ export const useCommitStore = create<CommitStore>((set, get) => ({
   },
 
   async generateCommitMessage() {
-    const mySeq = get().repoSeq;
-    const startEpoch = get().commitEpoch;
+    // 生成状态按仓库隔离：A 的在途生成不能在切到 B 后仍锁住 B 的按钮，
+    // A 的完成也不能清掉 B 的生成态。这里捕获发起时的仓库，所有结算
+    // （写入结果 / 清除生成态）都只在仓库未变时作用于当前视图。
+    const repoPath = get().currentRepoPath;
+    const repoKey = aiRepoKey(repoPath);
+    const startEpoch = commitEpochFor(repoPath);
     const { commitListStyle, selectedFiles, changes } = get();
     if (changes.length === 0) return;
 
-    set({ aiGenerating: true });
+    aiInFlightRepos.set(repoKey, { since: Date.now(), cancelling: false });
+    syncAiGeneratingForRepo();
     try {
       const filePaths = [...selectedFiles].map((key) => key.split(":")[0]);
       const uniquePaths = [...new Set(filePaths)];
 
       const result = (await bridge.request(
         "generateCommitMessage",
-        { commitListStyle, selectedFiles: uniquePaths, repoPath: get().currentRepoPath },
+        { commitListStyle, selectedFiles: uniquePaths, repoPath },
         { timeout: (get().aiTimeout + 10) * 1000 },
       )) as { message?: string; source?: string; status?: string };
 
-      if (mySeq !== get().repoSeq) return;
-      // A commit landed while the AI request was in flight — the textarea was
-      // cleared; do not re-fill it with the just-committed message.
-      if (get().commitEpoch !== startEpoch) return;
+      // 期间切换了仓库：结果属于旧仓库，丢弃（新仓库有自己的草稿与输入）。
+      if (get().currentRepoPath !== repoPath) return;
+      // A commit landed in THIS repo while the AI request was in flight — the
+      // textarea was cleared; do not re-fill it with the just-committed message.
+      if (commitEpochFor(repoPath) !== startEpoch) return;
 
       if (result?.status === "not_git_repo") {
         set({ commitError: t("No active repository.") });
@@ -1777,9 +1895,10 @@ export const useCommitStore = create<CommitStore>((set, get) => ({
         get().setCommitMessage(result.message);
       }
     } catch (err) {
-      if (mySeq !== get().repoSeq) return;
-      // 用户主动取消 → 静默处理，不弹错误通知
-      if (get().aiCancelling) {
+      if (get().currentRepoPath !== repoPath) return;
+      // 用户主动取消 → 静默处理，不弹错误通知。按仓库判定：只认本仓库的
+      // 取消标记，别的仓库的取消不能吞掉本仓库的真实错误。
+      if (aiInFlightRepos.get(repoKey)?.cancelling) {
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
@@ -1806,20 +1925,29 @@ export const useCommitStore = create<CommitStore>((set, get) => ({
         }
       }).catch(() => {});
     } finally {
-      // Always clear aiGenerating — unlike fetchChanges, there's no automatic
-      // re-trigger on repo switch, so a conditional clear would leave it stuck.
-      set({ aiGenerating: false, aiCancelling: false });
+      // 只结束本仓库的登记项；若期间已切到别的仓库，视图状态由那次切换
+      // 时的 syncAiGeneratingForRepo 决定，这里不覆盖。
+      aiInFlightRepos.delete(repoKey);
+      if (get().currentRepoPath === repoPath) {
+        syncAiGeneratingForRepo();
+      }
     }
   },
 
   async cancelCommitMessage() {
     // 标记取消，generateCommitMessage 的 catch 据此跳过错误提示
     if (!get().aiGenerating) return;
+    const repoPath = get().currentRepoPath;
+    const repoKey = aiRepoKey(repoPath);
+    // 取消标记写在该仓库的生成记录上，而不是全局字段：切仓后其它仓库的
+    // 失败不会被本仓库的取消吞掉，取消标记也不会残留到别的仓库。
+    const record = aiInFlightRepos.get(repoKey);
+    if (record) aiInFlightRepos.set(repoKey, { ...record, cancelling: true });
     set({ aiCancelling: true });
     try {
-      await bridge.request("cancelCommitMessageGeneration");
+      await bridge.request("cancelCommitMessageGeneration", { repoPath });
     } catch {
-      // ignore — 即使取消请求失败，生成请求最终也会返回并清掉 aiGenerating
+      // ignore — 即使取消请求失败，生成请求最终也会返回并清掉生成态
     }
   },
 
@@ -2010,10 +2138,9 @@ bridge.onEvent((event, data) => {
     }
     state.fetchRepos();
     if (currentRepoPath && currentRepoPath !== state.currentRepoPath) {
-      flushDraftSave(state.currentRepoPath, state.commitMessage);
+      flushDraftSaveIfOwned(state.currentRepoPath, state.commitMessage);
       useCommitStore.setState({
         repoSeq: state.repoSeq + 1,
-        commitEpoch: state.commitEpoch + 1,
         currentRepoPath,
         changes: [],
         selectedFiles: new Set(),
@@ -2027,12 +2154,16 @@ bridge.onEvent((event, data) => {
         remoteError: null,
         successFlash: null,
       });
+      // 同 repoChanged：回填完成前输入框内容不代表新仓库草稿。
+      draftOwnerRepoPath = null;
       useCommitStore.getState().refresh();
       useCommitStore.getState().fetchRepoStatuses();
       useCommitStore.getState().fetchGitConfig();
       useCommitStore.getState().fetchAiConfig();
       useCommitStore.getState().loadCommitDraft();
       useCommitStore.getState().fetchHasRemote();
+      // 与 repoChanged 同源：AI 生成状态按仓库重新结算。
+      syncAiGeneratingForRepo();
     } else {
       // Active repo unchanged — a sibling repo appeared/disappeared. Just
       // refresh the chip badges so the new repo's status shows up.
@@ -2044,10 +2175,10 @@ bridge.onEvent((event, data) => {
     const { repoPath } = (data ?? {}) as { repoPath?: string | null };
     const state = useCommitStore.getState();
     // 切换前立即落盘旧 repo 的草稿（含尚未到期的防抖写入），避免丢字。
-    flushDraftSave(state.currentRepoPath, state.commitMessage);
+    // 仅在输入框内容确实属于旧仓库时才写回：清空后无条件落盘会删掉新仓库草稿。
+    flushDraftSaveIfOwned(state.currentRepoPath, state.commitMessage);
     useCommitStore.setState({
       repoSeq: state.repoSeq + 1,
-      commitEpoch: state.commitEpoch + 1,
       currentRepoPath: repoPath ?? state.currentRepoPath,
       changes: [],
       selectedFiles: new Set(),
@@ -2064,6 +2195,9 @@ bridge.onEvent((event, data) => {
       pushRejected: null,
       successFlash: null,
     });
+    // 输入框已清空、归属权暂空：在 loadCommitDraft 回填前，任何"当前内容"
+    // 都不是新仓库的草稿，不能被落盘。
+    draftOwnerRepoPath = null;
     useCommitStore.getState().fetchChanges();
     // Stash 列表也是 per-repo 状态（上面已整体清空），切换后同样要回填。
     useCommitStore.getState().fetchStashes();
@@ -2077,6 +2211,9 @@ bridge.onEvent((event, data) => {
     useCommitStore.getState().loadCommitDraft();
     // 刷新 remote 状态（驱动"提交并推送"按钮显示/隐藏）。
     useCommitStore.getState().fetchHasRemote();
+    // AI 生成状态按仓库隔离：切到 B 时按 B 的在途请求重新结算，
+    // 不能让 A 的生成锁住 B 的按钮，也不能让 A 的完成清掉 B 的状态。
+    syncAiGeneratingForRepo();
     return;
   }
   if (event === "commitLanded") {

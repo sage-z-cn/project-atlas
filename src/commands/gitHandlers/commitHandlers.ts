@@ -352,30 +352,51 @@ export function registerCommitHandlers(ctx: GitHandlerContext): void {
   // ── Commit message draft (project-level, multi-repo) ───────────────────
   // 缓存在 workspaceState（项目级，跨重载持久化），按 repoPath 分键，支持多 repo。
   // 空 message 时删除该 repo 的键，避免堆积空草稿。
+  //
+  // 读写全部串行化：memento 没有事务，saveCommitDraft 是「读整张表 → 改 →
+  // 整体回写」，两个并发写各自读到同一份旧快照时，后完成的那次会把先完成的
+  // 那次整条抹掉。切仓库必然并发触发「落盘旧仓库草稿」与「回填新仓库草稿」，
+  // 快速 A→B→A 就会把 A 刚存下的草稿清空。读请求同样排队，保证读到的是此前
+  // 所有写入完成后的值，而不是尚未落盘的旧快照。
   const DRAFT_KEY = "gitAtlas.commitDrafts";
+  let draftQueue: Promise<unknown> = Promise.resolve();
 
-  messageRouter.handle("getCommitDraft", async (params) => {
-    const repoPath = (params?.repoPath as string) ?? "";
-    if (!repoPath) {
-      return { message: "" };
-    }
-    const drafts = ctx.context.workspaceState.get<Record<string, string>>(DRAFT_KEY, {});
-    return { message: drafts[repoPath] ?? "" };
-  });
+  const withDraftLock = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = draftQueue.then(task, task);
+    // 队列自身吞掉异常：单次失败不能让后续读写全部短路。
+    draftQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
 
-  messageRouter.handle("saveCommitDraft", async (params) => {
-    const repoPath = (params?.repoPath as string) ?? "";
-    if (!repoPath) {
-      return { success: false };
-    }
-    const message = (params?.message as string) ?? "";
-    const drafts = ctx.context.workspaceState.get<Record<string, string>>(DRAFT_KEY, {});
-    if (message.trim() === "") {
-      delete drafts[repoPath];
-    } else {
-      drafts[repoPath] = message;
-    }
-    await ctx.context.workspaceState.update(DRAFT_KEY, drafts);
-    return { success: true };
-  });
+  messageRouter.handle("getCommitDraft", (params) =>
+    withDraftLock(async () => {
+      const repoPath = (params?.repoPath as string) ?? "";
+      if (!repoPath) {
+        return { message: "" };
+      }
+      const drafts = ctx.context.workspaceState.get<Record<string, string>>(DRAFT_KEY, {});
+      return { message: drafts[repoPath] ?? "" };
+    }),
+  );
+
+  messageRouter.handle("saveCommitDraft", (params) =>
+    withDraftLock(async () => {
+      const repoPath = (params?.repoPath as string) ?? "";
+      if (!repoPath) {
+        return { success: false };
+      }
+      const message = (params?.message as string) ?? "";
+      const drafts = ctx.context.workspaceState.get<Record<string, string>>(DRAFT_KEY, {});
+      if (message.trim() === "") {
+        delete drafts[repoPath];
+      } else {
+        drafts[repoPath] = message;
+      }
+      await ctx.context.workspaceState.update(DRAFT_KEY, drafts);
+      return { success: true };
+    }),
+  );
 }

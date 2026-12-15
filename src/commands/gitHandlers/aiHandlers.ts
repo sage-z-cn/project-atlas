@@ -88,16 +88,25 @@ export function registerAiHandlers(ctx: GitHandlerContext): void {
       }
 
       t0 = Date.now();
-      const message = await aiService.generateMessage(diffContext, gitService, cfg);
+      const message = await aiService.generateMessage(
+        diffContext,
+        gitService,
+        cfg,
+        gitService.cwd,
+      );
       logger.log(`[ai-commit]   generateMessage: ${Date.now() - t0}ms`);
       logger.log(`[ai-commit] done: total=${Date.now() - tTotal}ms`);
       return { message, source: diffContext.source };
     }),
   );
 
-  // 取消进行中的 AI 生成（中止 in-flight 的 fetch + 重试循环）
-  messageRouter.handle("cancelCommitMessageGeneration", async () => {
-    aiService.cancelGeneration();
+  // 取消进行中的 AI 生成（中止 in-flight 的 fetch + 重试循环）。
+  // repoPath 缺省取当前仓库：取消只作用于目标仓库，切换仓库后取消新仓库
+  // 的生成不会误杀原仓库仍在进行的请求。
+  messageRouter.handle("cancelCommitMessageGeneration", async (params) => {
+    const repoPath =
+      (params?.repoPath as string | undefined) ?? ctx.registry.getCurrentRepoPath() ?? "";
+    aiService.cancelGeneration(repoPath);
     return { success: true };
   });
 

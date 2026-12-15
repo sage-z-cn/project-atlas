@@ -27,8 +27,14 @@ export interface DiffContext {
 }
 
 export class AiCommitService {
-  /** 当前进行中的生成请求的 AbortController；null 表示无在途请求。供 cancelGeneration 使用。 */
-  private currentAbort: AbortController | null = null;
+  /**
+   * 各仓库在途生成请求的 AbortController（repoPath -> controller）。
+   *
+   * 多仓库下可能同时存在多个在途生成（A 生成中切到 B 再生成）。单槽位
+   * 控制器会让「在 B 取消」误杀 A 的请求，也会让 A 的 finally 清掉 B 的
+   * 槽位。按仓库分键后，取消只中止指定仓库的那一个。
+   */
+  private activeAborts = new Map<string, AbortController>();
 
   constructor(private context: vscode.ExtensionContext) {}
 
@@ -105,15 +111,20 @@ export class AiCommitService {
    *
    * 当 language === "auto" 时，从 git 历史检测项目使用的语言（采样最近
    * 20 条 commit message，若多数含 CJK 字符则判定为中文）。
+   *
+   * repoPath 用于把在途请求登记到对应仓库，取消时只中止该仓库的那一个。
    */
   async generateMessage(
     diffContext: DiffContext,
     gitService: GitService,
     cfg: AiCommitConfig,
+    repoPath: string,
   ): Promise<string> {
-    // 建立本次生成的 AbortController 并登记到实例，cancelGeneration() 可据此中止。
+    // 建立本次生成的 AbortController 并按仓库登记，cancelGeneration(repoPath)
+    // 只中止该仓库的在途请求，不误杀其它仓库正在进行的生成。
     const controller = new AbortController();
-    this.currentAbort = controller;
+    this.activeAborts.get(repoPath)?.abort();
+    this.activeAborts.set(repoPath, controller);
 
     try {
       logger.log(
@@ -144,15 +155,18 @@ export class AiCommitService {
       );
       return this.cleanMessage(response);
     } finally {
-      if (this.currentAbort === controller) {
-        this.currentAbort = null;
+      if (this.activeAborts.get(repoPath) === controller) {
+        this.activeAborts.delete(repoPath);
       }
     }
   }
 
-  /** 取消当前进行中的生成请求（无在途请求时为空操作）。 */
-  cancelGeneration(): void {
-    this.currentAbort?.abort();
+  /**
+   * 取消指定仓库在途的生成请求（无在途请求时为空操作）。
+   */
+  cancelGeneration(repoPath: string): void {
+    this.activeAborts.get(repoPath)?.abort();
+    this.activeAborts.delete(repoPath);
   }
 
   private truncateDiff(diff: string, maxChars: number): string {

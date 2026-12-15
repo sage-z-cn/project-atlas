@@ -33,6 +33,7 @@ export function CommitMessageArea() {
   const setCommitError = useCommitStore((s) => s.setCommitError);
   const changes = useCommitStore((s) => s.changes);
   const aiGenerating = useCommitStore((s) => s.aiGenerating);
+  const aiGeneratingSince = useCommitStore((s) => s.aiGeneratingSince);
   const aiConfigured = useCommitStore((s) => s.aiConfigured);
   const aiApiUrl = useCommitStore((s) => s.aiApiUrl);
   const aiModel = useCommitStore((s) => s.aiModel);
@@ -248,13 +249,20 @@ export function CommitMessageArea() {
 
   useEffect(() => {
     if (aiGenerating) {
-      // 开始生成：清理可能挂起的隐藏定时器，记录起点，启动每秒刷新
+      // 开始生成：清理可能挂起的隐藏定时器，记录起点，启动每秒刷新。
+      // 起点取 store 里的发起时间戳（aiGeneratingSince）而不是 Date.now()：
+      // 切到别的仓库再切回来时 aiGenerating 会 true→false→true 重跑本 effect，
+      // 用 Date.now() 会把已用时间重置为 0，显示比真实耗时短。
       if (aiGenHideRef.current) {
         clearTimeout(aiGenHideRef.current);
         aiGenHideRef.current = null;
       }
-      aiGenStartRef.current = Date.now();
-      setAiElapsed(null);
+      aiGenStartRef.current = aiGeneratingSince ?? Date.now();
+      // 立刻回显已用时间（切回仍在生成的仓库时不至于空白 1 秒）；
+      // 不足 1 秒不显示，与下方「结束生成」分支的 0s 抑制口径一致。
+      const restoredMs = Date.now() - aiGenStartRef.current;
+      if (restoredMs >= 1000) setAiElapsed(formatElapsed(restoredMs));
+      if (aiGenIntervalRef.current) clearInterval(aiGenIntervalRef.current);
       aiGenIntervalRef.current = setInterval(() => {
         if (aiGenStartRef.current != null) {
           setAiElapsed(formatElapsed(Date.now() - aiGenStartRef.current));
@@ -282,7 +290,7 @@ export function CommitMessageArea() {
         }
       }
     }
-  }, [aiGenerating, formatElapsed]);
+  }, [aiGenerating, aiGeneratingSince, formatElapsed]);
 
   useEffect(() => {
     return () => {
@@ -290,6 +298,28 @@ export function CommitMessageArea() {
       if (aiGenHideRef.current) clearTimeout(aiGenHideRef.current);
     };
   }, []);
+
+  // 切仓时清掉计时显示：冻结的耗时属于上一个仓库的生成，显示在新仓库的
+  // 输入框上会让人误以为当前仓库正在生成。仅清「冻结显示」——若切过去的
+  // 仓库本身正在生成，上面的 effect 已按 aiGeneratingSince 重建了计时器，
+  // 这里不能把它清掉（两个 effect 同帧执行，本 effect 在后）。
+  const currentRepoPath = useCommitStore((s) => s.currentRepoPath);
+  const elapsedRepoRef = useRef(currentRepoPath);
+  useEffect(() => {
+    if (elapsedRepoRef.current === currentRepoPath) return;
+    elapsedRepoRef.current = currentRepoPath;
+    if (aiGenerating) return;
+    if (aiGenIntervalRef.current) {
+      clearInterval(aiGenIntervalRef.current);
+      aiGenIntervalRef.current = null;
+    }
+    if (aiGenHideRef.current) {
+      clearTimeout(aiGenHideRef.current);
+      aiGenHideRef.current = null;
+    }
+    aiGenStartRef.current = null;
+    setAiElapsed(null);
+  }, [currentRepoPath, aiGenerating]);
 
   return (
     <div className="commit-message-area">
