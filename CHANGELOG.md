@@ -4,6 +4,13 @@ All notable changes to the "project-atlas" extension will be documented in this 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+#### 1.38.3
+**新功能**
+- **Commit**: 提交信息输入区新增清空按钮，可一键清除已填写的提交信息
+
+**Bug 修复**
+- **Multi-Repo**: 修复多仓库场景下 AI 生成请求相互干扰、草稿读写冲突的问题
+
 #### 1.38.2
 **新功能**
 - **Commit**: 同步弹窗打开时自动检查远端，并默认全选可同步项
