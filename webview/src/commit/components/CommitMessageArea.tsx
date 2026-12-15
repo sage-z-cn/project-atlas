@@ -11,6 +11,7 @@ import LoadingIcon from "~icons/codicon/loading";
 import StopIcon from "~icons/codicon/debug-stop";
 import ErrorIcon from "~icons/codicon/error";
 import CloseIcon from "~icons/codicon/close";
+import EraserIcon from "~icons/codicon/eraser";
 
 type AiLanguageValue = "auto" | "en" | "zh" | "follow-locale";
 
@@ -191,6 +192,12 @@ export function CommitMessageArea() {
     [setCommitMessage],
   );
 
+  const handleClearMessage = useCallback(() => {
+    // 清空后回到输入框，便于直接输入新信息。
+    setCommitMessage("");
+    taRef.current?.focus();
+  }, [setCommitMessage, taRef]);
+
   // Close history dropdown on outside click
   useEffect(() => {
     if (!showHistory) return;
@@ -355,43 +362,22 @@ export function CommitMessageArea() {
           />
           {t("Amend")}
         </label>
-        <Tooltip text={t("Recent commit messages")}>
-          <span
-            ref={historyBtnRef}
-            onClick={handleHistoryClick}
-            style={{
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              borderRadius: 3,
-              padding: 2,
-              transition: "background 0.15s, opacity 0.15s",
-              opacity: showHistory ? 1 : 0.6,
-              background: showHistory
-                ? "var(--vscode-toolbar-activeBackground, rgba(0,0,0,0.1))"
-                : "transparent",
-            }}
-            onMouseEnter={(e) => {
-              if (!showHistory)
-                (e.currentTarget as HTMLElement).style.opacity = "1";
-            }}
-            onMouseLeave={(e) => {
-              if (!showHistory)
-                (e.currentTarget as HTMLElement).style.opacity = "0.6";
-            }}
-            onMouseDown={(e) => {
-              (e.currentTarget as HTMLElement).style.background =
-                "var(--vscode-toolbar-activeBackground, rgba(0,0,0,0.15))";
-            }}
-            onMouseUp={(e) => {
-              (e.currentTarget as HTMLElement).style.background = showHistory
-                ? "var(--vscode-toolbar-activeBackground, rgba(0,0,0,0.1))"
-                : "transparent";
-            }}
+        <MessageActionButton
+          tooltip={t("Recent commit messages")}
+          active={showHistory}
+          onClick={handleHistoryClick}
+          buttonRef={historyBtnRef}
+        >
+          <HistoryIcon />
+        </MessageActionButton>
+        {commitMessage.length > 0 && (
+          <MessageActionButton
+            tooltip={t("Clear commit message")}
+            onClick={handleClearMessage}
           >
-            <HistoryIcon />
-          </span>
-        </Tooltip>
+            <EraserIcon width={14} height={14} style={{ opacity: 0.5 }} />
+          </MessageActionButton>
+        )}
         {showHistory &&
           createPortal(
             <HistoryDropdown
@@ -771,6 +757,62 @@ const HistoryDropdown = React.forwardRef<HTMLDivElement, HistoryDropdownProps>(
     );
   },
 );
+
+/**
+ * 提交信息操作区的图标按钮（历史记录 / 清空），样式以历史记录按钮为基准：
+ * 默认透明度 0.6，悬停 1；按下显示 toolbar-active 背景；active 时保持高亮。
+ */
+function MessageActionButton({
+  tooltip,
+  onClick,
+  active = false,
+  buttonRef,
+  children,
+}: {
+  tooltip: string;
+  onClick: () => void;
+  active?: boolean;
+  buttonRef?: React.RefObject<HTMLSpanElement | null>;
+  children: React.ReactNode;
+}) {
+  return (
+    <Tooltip text={tooltip}>
+      <span
+        ref={buttonRef}
+        onClick={onClick}
+        style={{
+          cursor: "pointer",
+          display: "inline-flex",
+          alignItems: "center",
+          borderRadius: 3,
+          padding: 2,
+          transition: "background 0.15s, opacity 0.15s",
+          opacity: active ? 1 : 0.6,
+          background: active
+            ? "var(--vscode-toolbar-activeBackground, rgba(0,0,0,0.1))"
+            : "transparent",
+        }}
+        onMouseEnter={(e) => {
+          if (!active) (e.currentTarget as HTMLElement).style.opacity = "1";
+        }}
+        onMouseLeave={(e) => {
+          if (!active) (e.currentTarget as HTMLElement).style.opacity = "0.6";
+        }}
+        onMouseDown={(e) => {
+          (e.currentTarget as HTMLElement).style.background =
+            "var(--vscode-toolbar-activeBackground, rgba(0,0,0,0.15))";
+        }}
+        onMouseUp={(e) => {
+          (e.currentTarget as HTMLElement).style.background = active
+            ? "var(--vscode-toolbar-activeBackground, rgba(0,0,0,0.1))"
+            : "transparent";
+        }}
+      >
+        {children}
+      </span>
+    </Tooltip>
+  );
+}
 
 function HistoryIcon() {
   return (
