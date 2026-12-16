@@ -364,6 +364,9 @@ export function CommitList({
                 flexShrink: 0,
                 width: columnWidths.date,
                 textAlign: "right",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
                 paddingLeft: 8,
               }}
             >

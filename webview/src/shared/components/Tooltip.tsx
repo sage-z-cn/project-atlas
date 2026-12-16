@@ -12,6 +12,7 @@ interface TooltipProps {
   children: ReactNode;
   delay?: number;
   position?: "top" | "bottom";
+  style?: React.CSSProperties;
 }
 
 export function Tooltip({
@@ -19,6 +20,7 @@ export function Tooltip({
   children,
   delay = 300,
   position = "top",
+  style,
 }: TooltipProps) {
   const [visible, setVisible] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(
@@ -110,6 +112,7 @@ export function Tooltip({
     <div
       ref={containerRef}
       className="tooltip-wrapper"
+      style={style}
       onMouseEnter={show}
       onMouseLeave={hide}
     >

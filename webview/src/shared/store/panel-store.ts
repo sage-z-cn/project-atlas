@@ -15,7 +15,7 @@ import type {
 
 const COLUMN_WIDTHS_KEY = "gitAtlas.columnWidths";
 const VISIBLE_COLUMNS_KEY = "gitAtlas.visibleColumns";
-const DEFAULT_COLUMN_WIDTHS = { author: 100, date: 130, hash: 70 };
+const DEFAULT_COLUMN_WIDTHS = { author: 100, date: 100, hash: 70 };
 const DEFAULT_VISIBLE_COLUMNS = { author: true, date: true, hash: true };
 
 let columnWidthSaveTimer: ReturnType<typeof setTimeout> | null = null;

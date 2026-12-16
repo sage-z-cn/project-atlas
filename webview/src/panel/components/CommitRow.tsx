@@ -28,6 +28,19 @@ function formatDateTime(dateStr: string): string {
   return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
 }
 
+/** Compact list format: current year drops the year, older years drop the time. */
+function formatShortDate(dateStr: string): string {
+  const date = new Date(dateStr);
+  if (Number.isNaN(date.getTime())) return dateStr;
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  if (yyyy !== new Date().getFullYear()) return `${yyyy}-${mm}-${dd}`;
+  const hh = String(date.getHours()).padStart(2, "0");
+  const min = String(date.getMinutes()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${min}`;
+}
+
 function buildRefDisplayItems(refs: RefInfo[]): Array<{
   key: string;
   type: RefInfo["type"];
@@ -340,7 +353,30 @@ export const CommitRow = memo(function CommitRow({
             paddingLeft: 8,
           }}
         >
-          {formatDateTime(commit.authorDate)}
+          <Tooltip
+            text={formatDateTime(commit.authorDate)}
+            style={{
+              display: "flex",
+              justifyContent: "flex-end",
+              minWidth: 0,
+              maxWidth: "100%",
+            }}
+          >
+            <span
+              style={{
+                minWidth: 0,
+                direction: "rtl",
+                textAlign: "right",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <span style={{ direction: "ltr", unicodeBidi: "isolate" }}>
+                {formatShortDate(commit.authorDate)}
+              </span>
+            </span>
+          </Tooltip>
         </span>
       )}
 
