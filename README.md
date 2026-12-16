@@ -29,6 +29,9 @@
 **Quick Access**
 > Open any project from the sidebar with configurable click behavior (single/double click) and window preference. Keyboard shortcuts for instant access.
 
+**Project Search**
+> Filter recent and favorite projects by name with fuzzy matching, match-character highlighting, and relevance sorting. Press Ctrl/Cmd+F to focus the search box.
+
 **Favorites & Groups**
 > Star projects for quick access and organize them into named groups with expand/collapse. Drag to reorder favorites.
 

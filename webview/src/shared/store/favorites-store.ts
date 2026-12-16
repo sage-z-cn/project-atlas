@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { bridge } from "../bridge";
+import { matchProjectName, parseSearchQuery } from "../utils/projectSearch";
 
 /** 与 host TreeNodeDto 镜像。 */
 export interface TreeNodeDto {
@@ -55,6 +56,94 @@ export function findTreeNode(
   return null;
 }
 
+export interface FavoritesFilterResult {
+  tree: TreeNodeDto[];
+  /** 项目节点 id → 匹配字符下标（供高亮）。 */
+  matches: Map<string, number[]>;
+}
+
+interface FilteredEntry {
+  node: TreeNodeDto;
+  score: number;
+  order: number;
+}
+
+function filterNodeList(
+  nodes: TreeNodeDto[],
+  tokens: string[],
+  matches: Map<string, number[]>,
+): FilteredEntry[] {
+  const entries: FilteredEntry[] = [];
+  nodes.forEach((node, order) => {
+    if (node.type === "project") {
+      const match = matchProjectName(node.name, tokens);
+      if (!match) return;
+      matches.set(node.id, match.indices);
+      entries.push({ node, score: match.score, order });
+      return;
+    }
+    const childEntries = filterNodeList(node.children ?? [], tokens, matches);
+    if (childEntries.length === 0) return;
+    const score = Math.max(...childEntries.map((child) => child.score));
+    entries.push({
+      node: { ...node, children: childEntries.map((child) => child.node) },
+      score,
+      order,
+    });
+  });
+  entries.sort((a, b) => b.score - a.score || a.order - b.order);
+  return entries;
+}
+
+/**
+ * 按项目名过滤收藏树：保留命中项目的祖先分组，同级按匹配度降序排序。
+ * 空查询返回原树（不排序、不复制）。
+ */
+export function filterFavoritesTree(
+  tree: TreeNodeDto[],
+  query: string,
+): FavoritesFilterResult {
+  const matches = new Map<string, number[]>();
+  const tokens = parseSearchQuery(query);
+  if (tokens.length === 0) return { tree, matches };
+  const filtered = filterNodeList(tree, tokens, matches).map(
+    (entry) => entry.node,
+  );
+  return { tree: filtered, matches };
+}
+
+/**
+ * 当前可见节点 id（按显示顺序）：搜索时按过滤树全展开；否则按持久化展开态。
+ * 用于 Shift 范围选择。
+ */
+export function collectVisibleFavoriteIds(
+  tree: TreeNodeDto[],
+  expanded: Set<string>,
+  query: string,
+): string[] {
+  const ids: string[] = [];
+  if (parseSearchQuery(query).length > 0) {
+    const collectAll = (nodes: TreeNodeDto[]): void => {
+      for (const node of nodes) {
+        ids.push(node.id);
+        if (node.children) collectAll(node.children);
+      }
+    };
+    collectAll(filterFavoritesTree(tree, query).tree);
+    return ids;
+  }
+  const collectExpanded = (nodes: TreeNodeDto[]): void => {
+    for (const node of nodes) {
+      ids.push(node.id);
+      if (node.type === "group" && expanded.has(node.id) && node.children) {
+        collectExpanded(node.children);
+      }
+    }
+  };
+  collectExpanded(tree);
+  return ids;
+}
+
 /**
  * 读取删除确认偏好：confirmDelete === "never" 时调用方跳过弹窗直接执行。
  * 拉取失败保守起见返回 true（仍确认）。
@@ -82,6 +171,7 @@ async function persistConfirmDeleteNever(): Promise<void> {
 
 interface FavoritesStore {
   tree: TreeNodeDto[];
+  searchQuery: string;
   clickMode: "singleClick" | "doubleClick";
   loading: boolean;
   selectedIds: Set<string>;
@@ -93,6 +183,8 @@ interface FavoritesStore {
   refresh: () => Promise<void>;
   fetchOpenMode: () => Promise<void>;
   setClickMode: (m: "singleClick" | "doubleClick") => void;
+  /** 更新搜索词；按过滤后可见节点裁剪选择 / 焦点。 */
+  setSearchQuery: (query: string) => void;
 
   selectSingle: (id: string) => void;
   toggleSelect: (id: string) => void;
@@ -151,6 +243,7 @@ function collectGroupIds(nodes: TreeNodeDto[], acc: Set<string>): void {
 
 export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
   tree: [],
+  searchQuery: "",
   clickMode: "doubleClick",
   loading: true,
   selectedIds: new Set(),
@@ -168,20 +261,40 @@ export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
   refresh: async () => {
     try {
       const tree = (await bridge.request("getFavoritesTree")) as TreeNodeDto[];
-      const present = new Set<string>();
+      const existing = new Set<string>();
       const walk = (nodes: TreeNodeDto[]): void => {
         for (const n of nodes) {
-          present.add(n.id);
+          existing.add(n.id);
           if (n.children) walk(n.children);
         }
       };
       walk(tree);
+      const query = get().searchQuery;
+      let selectable = existing;
+      if (parseSearchQuery(query).length > 0) {
+        selectable = new Set<string>();
+        const filtered = filterFavoritesTree(tree, query).tree;
+        const walkFiltered = (nodes: TreeNodeDto[]): void => {
+          for (const n of nodes) {
+            selectable.add(n.id);
+            if (n.children) walkFiltered(n.children);
+          }
+        };
+        walkFiltered(filtered);
+      }
       set({
         tree,
         loading: false,
-        selectedIds: new Set([...get().selectedIds].filter((id) => present.has(id))),
-        focusedId: get().focusedId && present.has(get().focusedId as string) ? get().focusedId : null,
-        expanded: new Set([...get().expanded].filter((id) => present.has(id))),
+        selectedIds: new Set(
+          [...get().selectedIds].filter((id) => selectable.has(id)),
+        ),
+        focusedId:
+          get().focusedId && selectable.has(get().focusedId as string)
+            ? get().focusedId
+            : null,
+        expanded: new Set(
+          [...get().expanded].filter((id) => existing.has(id)),
+        ),
       });
     } catch (err) {
       console.error("getFavoritesTree failed:", err);
@@ -197,6 +310,36 @@ export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
     }
   },
   setClickMode: (m) => set({ clickMode: m }),
+
+  setSearchQuery: (query) => {
+    const state = get();
+    if (parseSearchQuery(query).length === 0) {
+      set({ searchQuery: query });
+      return;
+    }
+    const visibleIds = new Set<string>();
+    const collect = (nodes: TreeNodeDto[]): void => {
+      for (const node of nodes) {
+        visibleIds.add(node.id);
+        if (node.children) collect(node.children);
+      }
+    };
+    collect(filterFavoritesTree(state.tree, query).tree);
+    set({
+      searchQuery: query,
+      selectedIds: new Set(
+        [...state.selectedIds].filter((id) => visibleIds.has(id)),
+      ),
+      focusedId:
+        state.focusedId && visibleIds.has(state.focusedId)
+          ? state.focusedId
+          : null,
+      lastClickedId:
+        state.lastClickedId && visibleIds.has(state.lastClickedId)
+          ? state.lastClickedId
+          : null,
+    });
+  },
 
   selectSingle: (id) => set({ selectedIds: new Set([id]), focusedId: id, lastClickedId: id }),
   toggleSelect: (id) => {

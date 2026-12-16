@@ -1,8 +1,17 @@
 /* Recent 面板样式。端口自 legacy recentViewProvider.ts + baseViewProvider.sharedCss()，
    改为类名驱动（无内联 style，CSP 友好）。 */
 
-.recent-list {
+.recent-root {
+  display: flex;
+  flex-direction: column;
   height: 100%;
+  overflow: hidden;
+  background: var(--vscode-sideBar-background);
+}
+
+.recent-list {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   background: var(--vscode-sideBar-background);
   color: var(--vscode-foreground);

@@ -1,0 +1,9 @@
+.search-highlight {
+  background: var(
+    --vscode-editor-findMatchHighlightBackground,
+    rgba(234, 92, 0, 0.33)
+  );
+  color: inherit;
+  border-radius: 2px;
+  padding: 0;
+}

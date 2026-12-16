@@ -1,0 +1,76 @@
+/* 面板顶部搜索框（Recent / Favorites 共用）。 */
+
+.panel-search-bar {
+  flex-shrink: 0;
+  padding: 6px 8px;
+  background: var(--vscode-sideBar-background);
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+}
+
+.panel-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 4px 0 8px;
+  border: 1px solid
+    var(
+      --vscode-dropdown-border,
+      color-mix(in srgb, var(--vscode-input-foreground) 20%, transparent)
+    );
+  border-radius: 4px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-descriptionForeground);
+  transition: border-color 0.15s ease;
+}
+
+.panel-search-box:focus-within {
+  border-color: var(--vscode-focusBorder, #007fd4);
+}
+
+.panel-search-icon {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.8;
+}
+
+.panel-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--vscode-input-foreground);
+  font-size: 12px;
+  font-family: var(--vscode-font-family);
+  outline: none;
+}
+
+.panel-search-input::placeholder {
+  color: var(
+    --vscode-input-placeholderForeground,
+    var(--vscode-descriptionForeground)
+  );
+}
+
+.panel-search-clear {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.panel-search-clear:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground);
+  color: var(--vscode-foreground);
+}

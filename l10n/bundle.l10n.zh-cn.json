@@ -240,7 +240,6 @@
   "Pulled: {0}": "已拉取：{0}",
   "Pull Again": "再次拉取",
   "Pulling...": "正在拉取...",
-  "Waiting...": "等待中...",
   "Syncing...": "正在同步...",
   "Skipped (no remote, no upstream, or detached HEAD): {0}": "已跳过（无远程、无上游或分离 HEAD）：{0}",
   "Failed to pull: {0}": "拉取失败：{0}",
@@ -682,5 +681,8 @@
   "Failed to scan deeper folders: {0}": "深层扫描失败：{0}",
   "Deep Scan (up to 3 levels)": "深层扫描（最多 3 层）",
   "Scanning deeper folders...": "正在扫描更深层目录...",
-  "No Git repository found in deeper folders.": "更深层目录中未找到 Git 仓库。"
+  "No Git repository found in deeper folders.": "更深层目录中未找到 Git 仓库。",
+  "Search projects...": "搜索项目...",
+  "No matching projects": "没有匹配的项目",
+  "Clear search": "清除搜索"
 }

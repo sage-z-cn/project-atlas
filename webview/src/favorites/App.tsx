@@ -1,8 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../shared/i18n";
 import { ContextMenu, type ContextMenuEntry } from "../shared/components/ContextMenu";
 import { ProjectIcon } from "../shared/components/ProjectIcon";
-import { useFavoritesStore, type TreeNodeDto, type FavoriteAction } from "../shared/store/favorites-store";
+import { SearchBox } from "../shared/components/SearchBox";
+import { HighlightText } from "../shared/components/HighlightText";
+import {
+  collectVisibleFavoriteIds,
+  filterFavoritesTree,
+  useFavoritesStore,
+  type TreeNodeDto,
+  type FavoriteAction,
+} from "../shared/store/favorites-store";
+import { parseSearchQuery } from "../shared/utils/projectSearch";
 import { FavoritesDialogs } from "./FavoritesDialogs";
 import IconChevronDown from "~icons/codicon/chevron-down";
 import IconChevronRight from "~icons/codicon/chevron-right";
@@ -62,22 +71,39 @@ interface DropTarget {
 
 export function FavoritesApp() {
   const tree = useFavoritesStore((s) => s.tree);
+  const searchQuery = useFavoritesStore((s) => s.searchQuery);
   const loading = useFavoritesStore((s) => s.loading);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+
+  const { tree: displayTree, matches } = useMemo(
+    () => filterFavoritesTree(tree, searchQuery),
+    [tree, searchQuery],
+  );
+  const searching = parseSearchQuery(searchQuery).length > 0;
 
   useEffect(() => {
     void useFavoritesStore.getState().init();
     const onDocClick = (e: MouseEvent): void => {
       const target = e.target as Element;
       if (target.closest(".context-menu")) return;
+      if (target.closest(".panel-search-bar")) {
+        setMenu(null);
+        return;
+      }
       if (!target.closest(".fav-node")) useFavoritesStore.getState().clearSelection();
       setMenu(null);
     };
     // 空白处右键：阻止 webview 原生菜单
     const onDocContextmenu = (e: MouseEvent): void => {
       const target = e.target as Element;
-      if (target.closest(".fav-node") || target.closest(".context-menu")) return;
+      if (
+        target.closest(".fav-node") ||
+        target.closest(".context-menu") ||
+        target.closest(".panel-search-bar")
+      ) {
+        return;
+      }
       e.preventDefault();
     };
     const onBlur = (): void => {
@@ -100,43 +126,51 @@ export function FavoritesApp() {
 
   return (
     <>
-      {tree.length === 0 ? (
-        <div className="fav-empty">{t("No favorites yet")}</div>
-      ) : (
-        <div className="fav-tree" ref={listRef}>
-          {tree.map((node) => (
-            <TreeNode key={node.id} node={node} depth={0} setMenu={setMenu} />
-          ))}
-        </div>
-      )}
+      <div className="fav-root">
+        <SearchBox
+          value={searchQuery}
+          onChange={(query) =>
+            useFavoritesStore.getState().setSearchQuery(query)
+          }
+          placeholder={t("Search projects...")}
+        />
+        {tree.length === 0 ? (
+          <div className="fav-empty">{t("No favorites yet")}</div>
+        ) : displayTree.length === 0 ? (
+          <div className="fav-empty">{t("No matching projects")}</div>
+        ) : (
+          <div className="fav-tree" ref={listRef}>
+            {displayTree.map((node) => (
+              <TreeNode
+                key={node.id}
+                node={node}
+                depth={0}
+                setMenu={setMenu}
+                searching={searching}
+                matches={matches}
+              />
+            ))}
+          </div>
+        )}
+      </div>
       {menu && <FavoritesContextMenu menu={menu} onClose={() => setMenu(null)} />}
       <FavoritesDialogs />
     </>
   );
 }
 
-/** 收集当前展开状态下可见的节点 id（Shift 范围选择用）。 */
-function collectVisibleIds(
-  nodes: TreeNodeDto[],
-  expanded: Set<string>,
-  acc: string[],
-): void {
-  for (const n of nodes) {
-    acc.push(n.id);
-    if (n.type === "group" && expanded.has(n.id) && n.children) {
-      collectVisibleIds(n.children, expanded, acc);
-    }
-  }
-}
-
 function TreeNode({
   node,
   depth,
   setMenu,
+  searching,
+  matches,
 }: {
   node: TreeNodeDto;
   depth: number;
   setMenu: (m: MenuState | null) => void;
+  searching: boolean;
+  matches: ReadonlyMap<string, number[]>;
 }) {
   const expanded = useFavoritesStore((s) => s.expanded);
   const selectedIds = useFavoritesStore((s) => s.selectedIds);
@@ -144,7 +178,7 @@ function TreeNode({
   const clickMode = useFavoritesStore((s) => s.clickMode);
 
   const isGroup = node.type === "group";
-  const isExpanded = expanded.has(node.id);
+  const isExpanded = searching || expanded.has(node.id);
   const isFocused = focusedId === node.id;
   const isSelected = selectedIds.has(node.id) && !isFocused;
   const invalid = !isGroup && node.isValid === false;
@@ -165,14 +199,17 @@ function TreeNode({
       return;
     }
     if (e.shiftKey) {
-      const visibleIds: string[] = [];
-      collectVisibleIds(store.tree, store.expanded, visibleIds);
+      const visibleIds = collectVisibleFavoriteIds(
+        store.tree,
+        store.expanded,
+        store.searchQuery,
+      );
       store.rangeSelectTo(node.id, visibleIds);
       return;
     }
     store.selectSingle(node.id);
     if (isGroup) {
-      store.toggleExpand(node.id);
+      if (!searching) store.toggleExpand(node.id);
       return;
     }
     // project
@@ -207,6 +244,7 @@ function TreeNode({
 
   // ── DnD handlers ──
   const onDragStart = (e: React.DragEvent): void => {
+    if (searching) return;
     dragState.drag = { id: node.id, type: node.type };
     e.dataTransfer.effectAllowed = "move";
     e.dataTransfer.setData("text/plain", node.id);
@@ -218,7 +256,7 @@ function TreeNode({
     dragState.drag = null;
   };
   const onDragOver = (e: React.DragEvent): void => {
-    if (!dragState.drag) return;
+    if (searching || !dragState.drag) return;
     if (dragState.drag.id === node.id) return;
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
@@ -239,6 +277,7 @@ function TreeNode({
     setDropTarget((cur) => (cur?.id === node.id ? null : cur));
   };
   const onDrop = (e: React.DragEvent): void => {
+    if (searching) return;
     e.preventDefault();
     e.stopPropagation();
     if (!dragState.drag || !dropTarget) {
@@ -270,7 +309,7 @@ function TreeNode({
         className={className}
         data-id={node.id}
         data-type={node.type}
-        draggable
+        draggable={!searching}
         onClick={onClick}
         onContextMenu={onContextMenu}
         onDragStart={onDragStart}
@@ -301,7 +340,9 @@ function TreeNode({
           )}
         </span>
         <div className="fav-content">
-          <span className="fav-label">{node.name}</span>
+          <span className="fav-label">
+            <HighlightText text={node.name} indices={matches.get(node.id)} />
+          </span>
           {!isGroup && node.path && (
             <div className="fav-path-row">
               <span className="fav-path">{node.path}</span>
@@ -318,7 +359,14 @@ function TreeNode({
       {isGroup && isExpanded && node.children && node.children.length > 0 && (
         <div>
           {node.children.map((child) => (
-            <TreeNode key={child.id} node={child} depth={depth + 1} setMenu={setMenu} />
+            <TreeNode
+              key={child.id}
+              node={child}
+              depth={depth + 1}
+              setMenu={setMenu}
+              searching={searching}
+              matches={matches}
+            />
           ))}
         </div>
       )}

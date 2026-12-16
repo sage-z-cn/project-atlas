@@ -1,7 +1,16 @@
 /* Favorites 树样式。端口自 legacy favoritesViewProvider.ts。 */
 
-.fav-tree {
+.fav-root {
+  display: flex;
+  flex-direction: column;
   height: 100%;
+  overflow: hidden;
+  background: var(--vscode-sideBar-background);
+}
+
+.fav-tree {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 4px 0;
   background: var(--vscode-sideBar-background);

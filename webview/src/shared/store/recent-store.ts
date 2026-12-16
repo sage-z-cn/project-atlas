@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { bridge } from "../bridge";
+import { searchByName } from "../utils/projectSearch";
 
 /** 与 host 端 RecentItemDto 镜像（host 构建 DTO，webview 只渲染）。 */
 export interface RecentItemDto {
@@ -38,6 +39,7 @@ export type RecentAction =
 
 interface RecentStore {
   items: RecentItemDto[];
+  searchQuery: string;
   clickMode: "singleClick" | "doubleClick";
   loading: boolean;
   selectedIds: Set<string>;
@@ -56,6 +58,8 @@ interface RecentStore {
   refresh: () => Promise<void>;
   fetchOpenMode: () => Promise<void>;
   setClickMode: (mode: "singleClick" | "doubleClick") => void;
+  /** 更新搜索词；按新结果裁剪不可见项的选择 / 焦点。 */
+  setSearchQuery: (query: string) => void;
 
   // ── 选择 ──
   selectSingle: (id: string) => void;
@@ -82,6 +86,7 @@ interface RecentStore {
 
 export const useRecentStore = create<RecentStore>((set, get) => ({
   items: [],
+  searchQuery: "",
   clickMode: "doubleClick",
   loading: true,
   selectedIds: new Set(),
@@ -96,8 +101,13 @@ export const useRecentStore = create<RecentStore>((set, get) => ({
   refresh: async () => {
     try {
       const items = (await bridge.request("getRecentProjects")) as RecentItemDto[];
-      // 重拉后将选择收敛到仍存在的项（被删除的项自动移出选择集）。
-      const present = new Set(items.map((i) => i.id));
+      // 重拉后将选择收敛到仍存在的项（被删除的项自动移出选择集）；
+      // 搜索激活时只保留当前可见的匹配项。
+      const present = new Set(
+        searchByName(items, (item) => item.name, get().searchQuery).map(
+          (result) => result.item.id,
+        ),
+      );
       const selectedIds = new Set(
         [...get().selectedIds].filter((id) => present.has(id)),
       );
@@ -127,6 +137,22 @@ export const useRecentStore = create<RecentStore>((set, get) => ({
 
   setClickMode: (mode) => set({ clickMode: mode }),
 
+  setSearchQuery: (query) => {
+    const visibleIds = new Set(
+      searchByName(get().items, (item) => item.name, query).map(
+        (result) => result.item.id,
+      ),
+    );
+    const { selectedIds, focusedId, lastClickedId } = get();
+    set({
+      searchQuery: query,
+      selectedIds: new Set([...selectedIds].filter((id) => visibleIds.has(id))),
+      focusedId: focusedId && visibleIds.has(focusedId) ? focusedId : null,
+      lastClickedId:
+        lastClickedId && visibleIds.has(lastClickedId) ? lastClickedId : null,
+    });
+  },
+
   selectSingle: (id) =>
     set({ selectedIds: new Set([id]), focusedId: id, lastClickedId: id }),
 
@@ -144,12 +170,15 @@ export const useRecentStore = create<RecentStore>((set, get) => ({
   },
 
   rangeSelectTo: (id) => {
-    const { items, lastClickedId } = get();
+    const { items, lastClickedId, searchQuery } = get();
     if (!lastClickedId) {
       get().selectSingle(id);
       return;
     }
-    const allIds = items.map((i) => i.id);
+    // Shift 范围选择基于当前可见（过滤+排序后）列表顺序。
+    const allIds = searchByName(items, (item) => item.name, searchQuery).map(
+      (result) => result.item.id,
+    );
     const start = allIds.indexOf(lastClickedId);
     const end = allIds.indexOf(id);
     if (start === -1 || end === -1) {

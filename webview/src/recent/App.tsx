@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../shared/i18n";
 import { ContextMenu, type ContextMenuEntry } from "../shared/components/ContextMenu";
 import { ProjectIcon } from "../shared/components/ProjectIcon";
+import { SearchBox } from "../shared/components/SearchBox";
+import { HighlightText } from "../shared/components/HighlightText";
 import { useRubberBand } from "../shared/hooks/useRubberBand";
+import { parseSearchQuery, searchByName } from "../shared/utils/projectSearch";
 import {
   useRecentStore,
   type RecentItemDto,
@@ -62,6 +65,7 @@ interface MenuState {
 
 export function RecentApp() {
   const items = useRecentStore((s) => s.items);
+  const searchQuery = useRecentStore((s) => s.searchQuery);
   const loading = useRecentStore((s) => s.loading);
   const clickMode = useRecentStore((s) => s.clickMode);
   const selectedIds = useRecentStore((s) => s.selectedIds);
@@ -69,6 +73,12 @@ export function RecentApp() {
 
   const listRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+
+  const results = useMemo(
+    () => searchByName(items, (item) => item.name, searchQuery),
+    [items, searchQuery],
+  );
+  const hasQuery = parseSearchQuery(searchQuery).length > 0;
 
   // 双击模式的 pending 状态（ref，避免重渲染）。
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -143,6 +153,10 @@ export function RecentApp() {
     const onDocClick = (e: MouseEvent): void => {
       const target = e.target as Element;
       if (target.closest(".context-menu")) return;
+      if (target.closest(".panel-search-bar")) {
+        setMenu(null);
+        return;
+      }
       if (!target.closest(".recent-item")) {
         useRecentStore.getState().clearSelection();
       }
@@ -151,7 +165,13 @@ export function RecentApp() {
     // 空白处右键：阻止 webview 原生菜单（Reload/Inspect），与 legacy contextMenuScript 一致
     const onDocContextmenu = (e: MouseEvent): void => {
       const target = e.target as Element;
-      if (target.closest(".recent-item") || target.closest(".context-menu")) return;
+      if (
+        target.closest(".recent-item") ||
+        target.closest(".context-menu") ||
+        target.closest(".panel-search-bar")
+      ) {
+        return;
+      }
       e.preventDefault();
     };
     const onBlur = (): void => {
@@ -190,22 +210,32 @@ export function RecentApp() {
 
   return (
     <>
-      <div className="recent-list" ref={listRef}>
-        {items.length === 0 ? (
-          <div className="recent-empty">{t("No recent projects")}</div>
-        ) : (
-          items.map((p) => (
-            <ProjectRow
-              key={p.id}
-              item={p}
-              selected={selectedIds.has(p.id)}
-              focused={focusedId === p.id}
-              onClick={(e) => handleItemClick(p.id, e)}
-              onContextMenu={(e) => onContextMenu(p.id, e)}
-              onHoverAction={(action) => runAction(action, [p.id])}
-            />
-          ))
-        )}
+      <div className="recent-root">
+        <SearchBox
+          value={searchQuery}
+          onChange={(query) => useRecentStore.getState().setSearchQuery(query)}
+          placeholder={t("Search projects...")}
+        />
+        <div className="recent-list" ref={listRef}>
+          {results.length === 0 ? (
+            <div className="recent-empty">
+              {hasQuery ? t("No matching projects") : t("No recent projects")}
+            </div>
+          ) : (
+            results.map(({ item: p, indices }) => (
+              <ProjectRow
+                key={p.id}
+                item={p}
+                highlightIndices={indices}
+                selected={selectedIds.has(p.id)}
+                focused={focusedId === p.id}
+                onClick={(e) => handleItemClick(p.id, e)}
+                onContextMenu={(e) => onContextMenu(p.id, e)}
+                onHoverAction={(action) => runAction(action, [p.id])}
+              />
+            ))
+          )}
+        </div>
       </div>
       {menu && (
         <RecentContextMenu
@@ -225,6 +255,7 @@ export function RecentApp() {
 
 function ProjectRow({
   item,
+  highlightIndices,
   selected,
   focused,
   onClick,
@@ -232,6 +263,7 @@ function ProjectRow({
   onHoverAction,
 }: {
   item: RecentItemDto;
+  highlightIndices: readonly number[];
   selected: boolean;
   focused: boolean;
   onClick: (e: React.MouseEvent) => void;
@@ -260,7 +292,9 @@ function ProjectRow({
       </span>
       <div className="recent-item-content">
         <div className="recent-item-label-row">
-          <span className="recent-item-label">{item.name}</span>
+          <span className="recent-item-label">
+            <HighlightText text={item.name} indices={highlightIndices} />
+          </span>
           <span className="recent-item-desc">{item.timeLabel}</span>
         </div>
         <div className="recent-item-path-row">

@@ -126,8 +126,6 @@ export function SyncReposModal() {
   const [loadingAhead, setLoadingAhead] = useState<Set<string>>(new Set());
   /** 正在后台执行的批次；弹窗关闭时保持，重新打开可看到进度。 */
   const [running, setRunning] = useState<SyncAction | null>(null);
-  /** 批次已发起但仍在等远端检查结束（按钮保持 loading，尚未真正执行）。 */
-  const [awaitingCheck, setAwaitingCheck] = useState(false);
   const [result, setResult] = useState<SyncResult | null>(null);
   /** 用户是否手动改过勾选；fetch 完成后据此决定是否重算默认。 */
   const userTouched = useRef(false);
@@ -282,9 +280,7 @@ export function SyncReposModal() {
         // 状态由 host 维护（remoteCheckStateChanged），覆盖工具栏「刷新全部
         // 仓库」这类不经过本弹窗的检查。
         if (useCommitStore.getState().repoChecking) {
-          setAwaitingCheck(true);
           await waitForRemoteCheck();
-          setAwaitingCheck(false);
           // 等待期间弹窗被关闭（或关闭后又重开成新会话）：批次还没开跑，
           // 直接丢弃，不能关了弹窗还在后台拉起拉取/推送。
           if (!stillMine()) return;
@@ -337,7 +333,6 @@ export function SyncReposModal() {
       } finally {
         runStarted.current = false;
         setRunning(null);
-        setAwaitingCheck(false);
         // 批次后 ahead / behind 与徽章都会过期：清空展开缓存并刷新状态。
         // 勾选保持原样——默认全选已在打开时给定，批次结束不该改动用户的
         // 手动勾选。
@@ -637,11 +632,7 @@ export function SyncReposModal() {
           disabled={busy || selected.size === 0}
         >
           {running === "pull" && <LoadingIcon className="repo-sync-btn-spin" />}
-          {running === "pull"
-            ? awaitingCheck
-              ? t("Waiting...")
-              : t("Pulling...")
-            : t("Pull")}
+          {t("Pull")}
         </button>
         <button
           type="button"
@@ -650,11 +641,7 @@ export function SyncReposModal() {
           disabled={busy || selected.size === 0}
         >
           {running === "push" && <LoadingIcon className="repo-sync-btn-spin" />}
-          {running === "push"
-            ? awaitingCheck
-              ? t("Waiting...")
-              : t("Pushing...")
-            : t("Push")}
+          {t("Push")}
         </button>
         <button
           type="button"
@@ -663,11 +650,7 @@ export function SyncReposModal() {
           disabled={busy || selected.size === 0}
         >
           {running === "sync" && <LoadingIcon className="repo-sync-btn-spin" />}
-          {running === "sync"
-            ? awaitingCheck
-              ? t("Waiting...")
-              : t("Syncing...")
-            : t("Sync")}
+          {t("Sync")}
         </button>
       </div>
     </ModalOverlay>
