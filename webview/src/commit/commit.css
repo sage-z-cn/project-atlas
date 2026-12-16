@@ -2767,6 +2767,16 @@ button.commit-dropdown-item:hover:not(:disabled) {
   flex-shrink: 0;
 }
 
+/* 动作按钮内的 loading 图标：检查期间点按钮排队时按钮自身也转圈，与左侧
+ * 「正在检查远端...」并行，用户能看出自己的点击已被接受。 */
+.repo-sync-btn-spin {
+  flex-shrink: 0;
+  margin-right: 5px;
+  font-size: 12px;
+  vertical-align: -2px;
+  animation: repo-sync-spin 0.9s linear infinite;
+}
+
 /* 本地 keyframes：不复用 RepoSelector.css 的 repo-spin，避免跨组件样式文件
  * 依赖（弹窗样式不应依赖 chip 组件是否被加载）。节奏与 chip 刷新动画一致。 */
 @keyframes repo-sync-spin {

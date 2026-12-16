@@ -382,8 +382,9 @@ const FETCH_CONCURRENCY = 4;
 
 // 在途 fetch 批次计数：>0 即「远端检查中」。用计数而非布尔，并发批次
 // （弹窗自动检查 + 工具栏刷新）不会互相提前清除状态。每次 0↔非0 跨越广播
-// remoteCheckStateChanged，webview 据此禁用「拉取 / 推送 / 同步」——
-// pull 内部会先 fetch，与并发 fetch 撞在一起会争抢 refs/remotes/** 锁文件。
+// remoteCheckStateChanged，webview 据此显示「检查中」并把在检查期间点击的
+// 「拉取 / 推送 / 同步」排队到检查结束后执行——pull 内部会先 fetch，与并发
+// fetch 撞在一起会争抢 refs/remotes/** 锁文件。队列本身也串行，双保险。
 let activeFetchBatches = 0;
 
 function beginFetchBatch(ctx: GitHandlerContext): void {

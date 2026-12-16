@@ -240,6 +240,7 @@
   "Pulled: {0}": "已拉取：{0}",
   "Pull Again": "再次拉取",
   "Pulling...": "正在拉取...",
+  "Waiting...": "等待中...",
   "Syncing...": "正在同步...",
   "Skipped (no remote, no upstream, or detached HEAD): {0}": "已跳过（无远程、无上游或分离 HEAD）：{0}",
   "Failed to pull: {0}": "拉取失败：{0}",

@@ -20,8 +20,12 @@ import WarningIcon from "~icons/codicon/warning";
 // 无法执行的仓库由 host 侧归入 skipped / failed，在结果区如实汇报。
 // 打开弹窗会自动触发一轮 git fetch 检查远端（60s 节流），让 ↓待拉取计数
 // 反映远端真实状态，而不是上次 fetch 遗留的本地 remote-tracking ref。
-// 拉取/推送期间弹窗可以关闭：请求继续在后台串行执行，结束后由后端广播
-// gitStateChanged 刷新徽章，弹窗不再弹出任何提示。
+// 三个动作按钮始终可用（仅批次执行中与未勾选时禁用）：远端检查在途时点击，
+// 按钮进入 loading 并排队等待检查结束，检查一结束自动接着执行，用户无需
+// 盯着「正在检查远端...」等它变成可点。排在检查期间、尚未开跑时关闭弹窗
+// 会丢弃该排队批次，不会在弹窗关掉后还在后台拉起拉取/推送。
+// 已开跑的拉取/推送期间弹窗可以关闭：请求继续在后台串行执行，结束后由后端
+// 广播 gitStateChanged 刷新徽章，弹窗不再弹出任何提示。
 
 /** 底部三个动作；sync 依次执行 pull、push 两个步骤。 */
 type SyncStep = "pull" | "push";
@@ -58,6 +62,38 @@ type AheadCache = Map<string, Commit[] | null>;
 /** 自动检查远端的节流窗口：窗口内重复开关弹窗不重复打网络。 */
 const AUTO_CHECK_THROTTLE_MS = 60_000;
 
+/**
+ * 等到 host 侧的远端检查（git fetch）结束：已在检查之外时立即 resolve。
+ * 用于「检查期间点了动作按钮」——按钮进入 loading 排队，检查一结束自动
+ * 接着执行，而不是要求用户盯着「正在检查远端...」等按钮变可点。
+ *
+ * 兜底超时与 checkRemoteUpdates 的请求超时同量级：万一 host 没发出结束
+ * 信号（异常退出等），排队也不能无限期卡住按钮，到点直接开跑。
+ */
+const REMOTE_CHECK_WAIT_TIMEOUT_MS = 180_000;
+
+function waitForRemoteCheck(): Promise<void> {
+  if (!useCommitStore.getState().repoChecking) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: (() => void) | undefined;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (timer !== undefined) clearTimeout(timer);
+      unsubscribe?.();
+      resolve();
+    };
+    unsubscribe = useCommitStore.subscribe((state) => {
+      if (!state.repoChecking) finish();
+    });
+    timer = setTimeout(finish, REMOTE_CHECK_WAIT_TIMEOUT_MS);
+    // 订阅前检查刚好结束的话不会再有状态变化，这里补一次判断。
+    if (!useCommitStore.getState().repoChecking) finish();
+  });
+}
+
 /** 默认勾选：全部仓库（不论有无远程 / 有无未同步提交，一律可选可执行）。 */
 function pickAllRepos(repos: RepoInfo[]): Set<string> {
   return new Set(repos.map((repo) => repo.path));
@@ -79,14 +115,25 @@ export function SyncReposModal() {
   const checkRemoteUpdates = useCommitStore((s) => s.checkRemoteUpdates);
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  /** 最新勾选快照：run 在等待远端检查后按开跑时的勾选执行（等待期间仓库
+   *  列表变化会触发自动全选重算），不能再用点击那一刻的闭包。 */
+  const selectedRef = useRef(selected);
+  useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [aheadCommits, setAheadCommits] = useState<AheadCache>(new Map());
   const [loadingAhead, setLoadingAhead] = useState<Set<string>>(new Set());
   /** 正在后台执行的批次；弹窗关闭时保持，重新打开可看到进度。 */
   const [running, setRunning] = useState<SyncAction | null>(null);
+  /** 批次已发起但仍在等远端检查结束（按钮保持 loading，尚未真正执行）。 */
+  const [awaitingCheck, setAwaitingCheck] = useState(false);
   const [result, setResult] = useState<SyncResult | null>(null);
   /** 用户是否手动改过勾选；fetch 完成后据此决定是否重算默认。 */
   const userTouched = useRef(false);
+  /** 批次是否已发起（含排队等检查）：state 更新是异步的，连点两个按钮
+   *  都会通过 `running` 判空，用 ref 做同步闸门。 */
+  const runStarted = useRef(false);
 
   const applyDefaults = useCallback(() => {
     setSelected(pickAllRepos(useCommitStore.getState().repos));
@@ -213,20 +260,15 @@ export function SyncReposModal() {
     [aheadCommits, loadingAhead, repoStatuses],
   );
 
-  /** 执行一批拉取 / 推送 / 同步；弹窗关闭后仍会跑完，只是不再展示结果。 */
+  /** 执行一批拉取 / 推送 / 同步；已开跑后弹窗关闭仍会跑完，只是不再展示结果。 */
   const run = useCallback(
     async (action: SyncAction) => {
-      // 远端检查在途时不允许开跑：pull 内部会先 fetch，与并发 fetch 撞在
-      // 一起会争抢 refs/remotes/** 的锁文件（表现为莫名其妙的拉取失败）。
-      // 状态由 host 维护（remoteCheckStateChanged），覆盖所有入口——包括
-      // 工具栏「刷新全部仓库」这类不经过本弹窗的检查。
-      if (
-        selected.size === 0 ||
-        running ||
-        useCommitStore.getState().repoChecking
-      ) {
+      // 同步闸门：state 里的 running 要等下一次渲染才可见，连点两个按钮
+      // 会双双通过判空、发出两批请求。
+      if (selectedRef.current.size === 0 || runStarted.current) {
         return;
       }
+      runStarted.current = true;
       const session = sessionRef.current;
       /** 结果只回填到发起本批次的、且仍打开着的弹窗会话。 */
       const stillMine = () => openRef.current && sessionRef.current === session;
@@ -234,16 +276,32 @@ export function SyncReposModal() {
       setRunning(action);
       setResult(null);
       try {
+        // 远端检查（git fetch）在途：按钮先进入 loading 排队，检查结束自动
+        // 开跑。不并发发请求的原因——pull 内部会先 fetch，与并发 fetch 撞在
+        // 一起会争抢 refs/remotes/** 的锁文件；而且排队时间不该算进请求超时。
+        // 状态由 host 维护（remoteCheckStateChanged），覆盖工具栏「刷新全部
+        // 仓库」这类不经过本弹窗的检查。
+        if (useCommitStore.getState().repoChecking) {
+          setAwaitingCheck(true);
+          await waitForRemoteCheck();
+          setAwaitingCheck(false);
+          // 等待期间弹窗被关闭（或关闭后又重开成新会话）：批次还没开跑，
+          // 直接丢弃，不能关了弹窗还在后台拉起拉取/推送。
+          if (!stillMine()) return;
+        }
+        // 等待期间仓库列表可能变化并触发自动全选重算：以开跑时的勾选为准。
+        const targets = selectedRef.current;
+        if (targets.size === 0) return;
         const outcome: SyncResult = {
           pulled: [],
           pushed: [],
           // 与每个步骤的 skipped 依次取交集，留下所有步骤都没处理的仓库。
-          skipped: Array.from(selected),
+          skipped: Array.from(targets),
           pullFailed: [],
           pushFailed: [],
         };
         // 每个步骤只处理上一步没有失败的仓库。
-        let pending = new Set(selected);
+        let pending = new Set(targets);
         for (const step of steps) {
           let res: StepResponse | null;
           try {
@@ -277,7 +335,9 @@ export function SyncReposModal() {
         }
         if (stillMine()) setResult(outcome);
       } finally {
+        runStarted.current = false;
         setRunning(null);
+        setAwaitingCheck(false);
         // 批次后 ahead / behind 与徽章都会过期：清空展开缓存并刷新状态。
         // 勾选保持原样——默认全选已在打开时给定，批次结束不该改动用户的
         // 手动勾选。
@@ -286,7 +346,7 @@ export function SyncReposModal() {
         await fetchRepoStatuses();
       }
     },
-    [selected, running, fetchRepoStatuses],
+    [fetchRepoStatuses],
   );
 
   if (!open) return null;
@@ -574,25 +634,40 @@ export function SyncReposModal() {
           type="button"
           className="btn btn-secondary"
           onClick={() => void run("pull")}
-          disabled={busy || checking || selected.size === 0}
+          disabled={busy || selected.size === 0}
         >
-          {running === "pull" ? t("Pulling...") : t("Pull")}
+          {running === "pull" && <LoadingIcon className="repo-sync-btn-spin" />}
+          {running === "pull"
+            ? awaitingCheck
+              ? t("Waiting...")
+              : t("Pulling...")
+            : t("Pull")}
         </button>
         <button
           type="button"
           className="btn btn-secondary"
           onClick={() => void run("push")}
-          disabled={busy || checking || selected.size === 0}
+          disabled={busy || selected.size === 0}
         >
-          {running === "push" ? t("Pushing...") : t("Push")}
+          {running === "push" && <LoadingIcon className="repo-sync-btn-spin" />}
+          {running === "push"
+            ? awaitingCheck
+              ? t("Waiting...")
+              : t("Pushing...")
+            : t("Push")}
         </button>
         <button
           type="button"
           className="btn btn-primary"
           onClick={() => void run("sync")}
-          disabled={busy || checking || selected.size === 0}
+          disabled={busy || selected.size === 0}
         >
-          {running === "sync" ? t("Syncing...") : t("Sync")}
+          {running === "sync" && <LoadingIcon className="repo-sync-btn-spin" />}
+          {running === "sync"
+            ? awaitingCheck
+              ? t("Waiting...")
+              : t("Syncing...")
+            : t("Sync")}
         </button>
       </div>
     </ModalOverlay>
