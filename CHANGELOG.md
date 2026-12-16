@@ -4,6 +4,11 @@ All notable changes to the "project-atlas" extension will be documented in this 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+#### 1.39.0
+**新功能**
+- **Search**: 收藏与最近项目视图新增模糊搜索，可快速定位目标项目
+- **Sync**: 在检查远端期间支持将同步动作排队，检查完成后依次执行
+
 #### 1.38.3
 **新功能**
 - **Commit**: 提交信息输入区新增清空按钮，可一键清除已填写的提交信息
