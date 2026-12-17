@@ -112,36 +112,64 @@ export function filterFavoritesTree(
   return { tree: filtered, matches };
 }
 
+/** 过滤树按显示顺序（深度优先）的第一个项目节点 id。 */
+export function findFirstProjectInTree(nodes: TreeNodeDto[]): string | null {
+  for (const node of nodes) {
+    if (node.type === "project") return node.id;
+    if (node.children) {
+      const found = findFirstProjectInTree(node.children);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+export interface VisibleFavoriteNode {
+  id: string;
+  type: "group" | "project";
+}
+
 /**
- * 当前可见节点 id（按显示顺序）：搜索时按过滤树全展开；否则按持久化展开态。
- * 用于 Shift 范围选择。
+ * 当前可见节点（按显示顺序，含类型）：搜索时按过滤树全展开；否则按持久化展开态。
+ * 用于键盘导航与 Shift 范围选择。
  */
-export function collectVisibleFavoriteIds(
+export function collectVisibleFavoriteNodes(
   tree: TreeNodeDto[],
   expanded: Set<string>,
   query: string,
-): string[] {
-  const ids: string[] = [];
+): VisibleFavoriteNode[] {
+  const result: VisibleFavoriteNode[] = [];
   if (parseSearchQuery(query).length > 0) {
     const collectAll = (nodes: TreeNodeDto[]): void => {
       for (const node of nodes) {
-        ids.push(node.id);
+        result.push({ id: node.id, type: node.type });
         if (node.children) collectAll(node.children);
       }
     };
     collectAll(filterFavoritesTree(tree, query).tree);
-    return ids;
+    return result;
   }
   const collectExpanded = (nodes: TreeNodeDto[]): void => {
     for (const node of nodes) {
-      ids.push(node.id);
+      result.push({ id: node.id, type: node.type });
       if (node.type === "group" && expanded.has(node.id) && node.children) {
         collectExpanded(node.children);
       }
     }
   };
   collectExpanded(tree);
-  return ids;
+  return result;
+}
+
+/** 当前可见节点 id（按显示顺序），供 Shift 范围选择使用。 */
+export function collectVisibleFavoriteIds(
+  tree: TreeNodeDto[],
+  expanded: Set<string>,
+  query: string,
+): string[] {
+  return collectVisibleFavoriteNodes(tree, expanded, query).map(
+    (node) => node.id,
+  );
 }
 
 /**
@@ -195,7 +223,8 @@ interface FavoritesStore {
   expandAll: () => void;
   collapseAll: () => void;
 
-  open: (id: string) => Promise<void>;
+  /** 打开项目；alternate=true 使用与默认方式相反的窗口方式（跳过 ask 询问）。 */
+  open: (id: string, alternate?: boolean) => Promise<void>;
   executeProjectAction: (action: FavoriteAction, ids: string[]) => Promise<void>;
   dropNode: (
     drag: { id: string; type: string },
@@ -317,27 +346,16 @@ export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
       set({ searchQuery: query });
       return;
     }
-    const visibleIds = new Set<string>();
-    const collect = (nodes: TreeNodeDto[]): void => {
-      for (const node of nodes) {
-        visibleIds.add(node.id);
-        if (node.children) collect(node.children);
-      }
-    };
-    collect(filterFavoritesTree(state.tree, query).tree);
+    // 搜索状态下焦点默认落在首个匹配项目上（祖先分组不算结果），Enter 可直接打开。
+    const filteredTree = filterFavoritesTree(state.tree, query).tree;
+    const firstProjectId = findFirstProjectInTree(filteredTree);
     set({
       searchQuery: query,
-      selectedIds: new Set(
-        [...state.selectedIds].filter((id) => visibleIds.has(id)),
-      ),
-      focusedId:
-        state.focusedId && visibleIds.has(state.focusedId)
-          ? state.focusedId
-          : null,
-      lastClickedId:
-        state.lastClickedId && visibleIds.has(state.lastClickedId)
-          ? state.lastClickedId
-          : null,
+      selectedIds: firstProjectId
+        ? new Set([firstProjectId])
+        : new Set<string>(),
+      focusedId: firstProjectId,
+      lastClickedId: firstProjectId,
     });
   },
 
@@ -387,9 +405,9 @@ export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
     bridge.setState({ expanded: [] });
   },
 
-  open: async (id) => {
+  open: async (id, alternate = false) => {
     try {
-      await bridge.request("openFavorite", { id });
+      await bridge.request("openFavorite", { id, alternate });
     } catch (err) {
       console.error("openFavorite failed:", err);
     }

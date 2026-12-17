@@ -3,7 +3,7 @@ import type { MessageRouter } from "../../messages/messageRouter";
 import { ProjectService } from "../../services/projectService";
 import { FavoriteService } from "../../services/favoriteService";
 import { GroupService } from "../../services/groupService";
-import { openFolder, openInOS, resolveOpenMode } from "../../utils/opener";
+import { openFolder, openInOS, resolveOpenTarget } from "../../utils/opener";
 import { getProjectTypeIcon } from "../../utils/projectTypeDetector";
 import { confirmDelete } from "../../utils/confirm";
 import { isPathValid } from "../../utils/validator";
@@ -152,20 +152,9 @@ export function registerRecentHandlers(ctx: ProjectHandlerContext): void {
       await handleMissingProject(favoriteService, projectService, project);
       return;
     }
-    const config = vscode.workspace.getConfiguration("projectAtlas");
-    const mode = config.get<string>("openProjectMode", "ask");
-    if (mode === "currentWindow") {
-      await openFolder(vscode.Uri.file(project.path), false);
-    } else if (mode === "newWindow") {
-      await openFolder(vscode.Uri.file(project.path), true);
-    } else {
-      try {
-        const newWindow = await resolveOpenMode();
-        await openFolder(vscode.Uri.file(project.path), newWindow);
-      } catch {
-        /* cancelled */
-      }
-    }
+    const newWindow = await resolveOpenTarget(params.alternate === true);
+    if (newWindow === null) return;
+    await openFolder(vscode.Uri.file(project.path), newWindow);
   });
 
   messageRouter.handle("openInNewWindow", async (params) => {

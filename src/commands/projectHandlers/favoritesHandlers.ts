@@ -1,9 +1,8 @@
 import * as vscode from "vscode";
 import type { MessageRouter } from "../../messages/messageRouter";
-import { ProjectService } from "../../services/projectService";
 import { FavoriteService } from "../../services/favoriteService";
 import { GroupService } from "../../services/groupService";
-import { openFolder, openInOS, resolveOpenMode } from "../../utils/opener";
+import { openFolder, openInOS, resolveOpenTarget } from "../../utils/opener";
 import { getProjectTypeIcon } from "../../utils/projectTypeDetector";
 import { confirmDelete } from "../../utils/confirm";
 import { isPathValid } from "../../utils/validator";
@@ -52,7 +51,11 @@ export function registerFavoritesHandlers(ctx: ProjectHandlerContext): void {
   messageRouter.handle("openFavorite", async (params) => {
     const project = favoriteService.getById(params.id as string);
     if (!project) return;
-    await openProjectByPath(projectService, favoriteService, project.path, project.name);
+    await openProjectByPath(
+      project.path,
+      project.name,
+      params.alternate === true,
+    );
   });
   messageRouter.handle("openFavoriteInNewWindow", async (params) => {
     const project = favoriteService.getById(params.id as string);
@@ -260,15 +263,12 @@ function buildTree(
   return result;
 }
 
-/** 按 openProjectMode 配置打开项目（ask/currentWindow/newWindow）。 */
+/** 按 openProjectMode 配置打开项目（ask/currentWindow/newWindow；alternate 走相反方式）。 */
 async function openProjectByPath(
-  projectService: ProjectService,
-  _favoriteService: FavoriteService,
   projectPath: string,
   projectName: string,
+  alternate: boolean,
 ): Promise<void> {
-  void projectService;
-  void _favoriteService;
   if (!isPathValid(projectPath)) {
     // 无效目录提示（简化：直接提示，不提供移除——Favorites 的移除走 removeFavorite）
     await vscode.window.showWarningMessage(
@@ -277,20 +277,9 @@ async function openProjectByPath(
     );
     return;
   }
-  const config = vscode.workspace.getConfiguration("projectAtlas");
-  const mode = config.get<string>("openProjectMode", "ask");
-  if (mode === "currentWindow") {
-    await openFolder(vscode.Uri.file(projectPath), false);
-  } else if (mode === "newWindow") {
-    await openFolder(vscode.Uri.file(projectPath), true);
-  } else {
-    try {
-      const newWindow = await resolveOpenMode();
-      await openFolder(vscode.Uri.file(projectPath), newWindow);
-    } catch {
-      /* cancelled */
-    }
-  }
+  const newWindow = await resolveOpenTarget(alternate);
+  if (newWindow === null) return;
+  await openFolder(vscode.Uri.file(projectPath), newWindow);
 }
 
 // ── dropProject / dropGroup（逐行移植 favoritesViewProvider，业务逻辑零改动）──

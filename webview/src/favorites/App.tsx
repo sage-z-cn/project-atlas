@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../shared/i18n";
 import { ContextMenu, type ContextMenuEntry } from "../shared/components/ContextMenu";
 import { ProjectIcon } from "../shared/components/ProjectIcon";
@@ -6,12 +6,22 @@ import { SearchBox } from "../shared/components/SearchBox";
 import { HighlightText } from "../shared/components/HighlightText";
 import {
   collectVisibleFavoriteIds,
+  collectVisibleFavoriteNodes,
   filterFavoritesTree,
+  findFirstProjectInTree,
   useFavoritesStore,
   type TreeNodeDto,
   type FavoriteAction,
 } from "../shared/store/favorites-store";
 import { parseSearchQuery } from "../shared/utils/projectSearch";
+import {
+  focusListRow,
+  getPageTargetId,
+  isAlternateOpenModifier,
+  isImeComposing,
+  isPrintableCharKey,
+  typeCharIntoSearchInput,
+} from "../shared/utils/keyboard";
 import { FavoritesDialogs } from "./FavoritesDialogs";
 import IconChevronDown from "~icons/codicon/chevron-down";
 import IconChevronRight from "~icons/codicon/chevron-right";
@@ -75,12 +85,17 @@ export function FavoritesApp() {
   const loading = useFavoritesStore((s) => s.loading);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const { tree: displayTree, matches } = useMemo(
     () => filterFavoritesTree(tree, searchQuery),
     [tree, searchQuery],
   );
   const searching = parseSearchQuery(searchQuery).length > 0;
+  const firstMatchedProjectId = useMemo(
+    () => (searching ? findFirstProjectInTree(displayTree) : null),
+    [searching, displayTree],
+  );
 
   useEffect(() => {
     void useFavoritesStore.getState().init();
@@ -120,6 +135,128 @@ export function FavoritesApp() {
     };
   }, []);
 
+  // 搜索框 ArrowDown：从当前焦点项进入并前进到下一项；无焦点时落到首项。
+  const enterListFromSearch = useCallback(() => {
+    const store = useFavoritesStore.getState();
+    const nodes = collectVisibleFavoriteNodes(
+      store.tree,
+      store.expanded,
+      store.searchQuery,
+    );
+    if (nodes.length === 0) return;
+    const currentIndex = store.focusedId
+      ? nodes.findIndex((n) => n.id === store.focusedId)
+      : -1;
+    const nextIndex =
+      currentIndex === -1
+        ? 0
+        : Math.min(nodes.length - 1, currentIndex + 1);
+    const targetId = nodes[nextIndex].id;
+    store.selectSingle(targetId);
+    focusListRow(listRef.current, ".fav-node", targetId);
+  }, []);
+
+  // PageUp / PageDown：按列表可视高度滚动一页并移动焦点项。
+  const moveListPage = useCallback((direction: "up" | "down") => {
+    const store = useFavoritesStore.getState();
+    const nodes = collectVisibleFavoriteNodes(
+      store.tree,
+      store.expanded,
+      store.searchQuery,
+    );
+    if (nodes.length === 0) return;
+    const targetId = getPageTargetId(
+      listRef.current,
+      ".fav-node",
+      nodes.map((node) => node.id),
+      store.focusedId,
+      direction,
+    );
+    if (!targetId) return;
+    store.selectSingle(targetId);
+    focusListRow(listRef.current, ".fav-node", targetId);
+  }, []);
+
+  // 搜索框 Enter：直接打开当前聚焦项目（搜索时默认首个匹配项目，祖先分组不计）。
+  const handleSearchEnter = useCallback(
+    (alternate: boolean) => {
+      if (!searching || matches.size === 0) return;
+      const store = useFavoritesStore.getState();
+      const focusedId = store.focusedId;
+      const targetId =
+        focusedId && matches.has(focusedId)
+          ? focusedId
+          : firstMatchedProjectId;
+      if (!targetId) return;
+      if (store.focusedId !== targetId) store.selectSingle(targetId);
+      void store.open(targetId, alternate);
+    },
+    [searching, matches, firstMatchedProjectId],
+  );
+
+  // 列表方向键 / Enter：分组切换展开（非搜索态），项目按默认/备用方式打开；直接打字迁回搜索框。
+  const handleListKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if ((e.target as HTMLElement).closest("button")) return;
+      if (isImeComposing(e)) {
+        searchInputRef.current?.focus();
+        return;
+      }
+      if (isPrintableCharKey(e)) {
+        e.preventDefault();
+        typeCharIntoSearchInput(searchInputRef.current, e.key);
+        return;
+      }
+      const store = useFavoritesStore.getState();
+      const nodes = collectVisibleFavoriteNodes(
+        store.tree,
+        store.expanded,
+        store.searchQuery,
+      );
+      if (nodes.length === 0) return;
+      const currentIndex = store.focusedId
+        ? nodes.findIndex((n) => n.id === store.focusedId)
+        : -1;
+      const currentNode = currentIndex >= 0 ? nodes[currentIndex] : null;
+
+      if (e.key === "PageDown" || e.key === "PageUp") {
+        e.preventDefault();
+        moveListPage(e.key === "PageDown" ? "down" : "up");
+        return;
+      }
+      if (e.key === "Enter") {
+        if (!currentNode) return;
+        e.preventDefault();
+        if (e.repeat) return;
+        if (currentNode.type === "group") {
+          if (parseSearchQuery(store.searchQuery).length === 0) {
+            store.toggleExpand(currentNode.id);
+          }
+          return;
+        }
+        void store.open(currentNode.id, isAlternateOpenModifier(e));
+        return;
+      }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      if (e.key === "ArrowUp" && currentIndex <= 0) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      e.preventDefault();
+      const nextIndex =
+        e.key === "ArrowDown"
+          ? currentIndex === -1
+            ? 0
+            : Math.min(nodes.length - 1, currentIndex + 1)
+          : Math.max(0, currentIndex - 1);
+      const nextId = nodes[nextIndex].id;
+      store.selectSingle(nextId);
+      focusListRow(listRef.current, ".fav-node", nextId);
+    },
+    [moveListPage],
+  );
+
   if (loading && tree.length === 0) {
     return <div className="fav-empty">{t("Loading...")}</div>;
   }
@@ -133,13 +270,18 @@ export function FavoritesApp() {
             useFavoritesStore.getState().setSearchQuery(query)
           }
           placeholder={t("Search projects...")}
+          inputRef={searchInputRef}
+          onEnter={handleSearchEnter}
+          onArrowDown={enterListFromSearch}
+          onPageDown={() => moveListPage("down")}
+          onPageUp={() => moveListPage("up")}
         />
         {tree.length === 0 ? (
           <div className="fav-empty">{t("No favorites yet")}</div>
         ) : displayTree.length === 0 ? (
           <div className="fav-empty">{t("No matching projects")}</div>
         ) : (
-          <div className="fav-tree" ref={listRef}>
+          <div className="fav-tree" ref={listRef} onKeyDown={handleListKeyDown}>
             {displayTree.map((node) => (
               <TreeNode
                 key={node.id}
@@ -309,6 +451,7 @@ function TreeNode({
         className={className}
         data-id={node.id}
         data-type={node.type}
+        tabIndex={-1}
         draggable={!searching}
         onClick={onClick}
         onContextMenu={onContextMenu}

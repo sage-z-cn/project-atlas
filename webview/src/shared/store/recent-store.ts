@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { bridge } from "../bridge";
-import { searchByName } from "../utils/projectSearch";
+import { parseSearchQuery, searchByName } from "../utils/projectSearch";
 
 /** 与 host 端 RecentItemDto 镜像（host 构建 DTO，webview 只渲染）。 */
 export interface RecentItemDto {
@@ -74,7 +74,8 @@ interface RecentStore {
   clearSelection: () => void;
 
   // ── 动作 ──
-  open: (id: string) => Promise<void>;
+  /** 打开项目；alternate=true 使用与默认方式相反的窗口方式（跳过 ask 询问）。 */
+  open: (id: string, alternate?: boolean) => Promise<void>;
   executeAction: (action: RecentAction, ids: string[]) => Promise<void>;
   /** 拉取可选分组：非空 → 打开选组弹窗；空/失败 → 直接落根（旧行为）。 */
   promptAddFavorite: (ids: string[]) => Promise<void>;
@@ -138,11 +139,19 @@ export const useRecentStore = create<RecentStore>((set, get) => ({
   setClickMode: (mode) => set({ clickMode: mode }),
 
   setSearchQuery: (query) => {
-    const visibleIds = new Set(
-      searchByName(get().items, (item) => item.name, query).map(
-        (result) => result.item.id,
-      ),
-    );
+    const matched = searchByName(get().items, (item) => item.name, query);
+    if (parseSearchQuery(query).length > 0) {
+      // 搜索状态下焦点默认落在第一项，Enter 可直接打开。
+      const firstId = matched[0]?.item.id ?? null;
+      set({
+        searchQuery: query,
+        selectedIds: firstId ? new Set([firstId]) : new Set<string>(),
+        focusedId: firstId,
+        lastClickedId: firstId,
+      });
+      return;
+    }
+    const visibleIds = new Set(matched.map((result) => result.item.id));
     const { selectedIds, focusedId, lastClickedId } = get();
     set({
       searchQuery: query,
@@ -218,9 +227,9 @@ export const useRecentStore = create<RecentStore>((set, get) => ({
   clearSelection: () =>
     set({ selectedIds: new Set(), focusedId: null, lastClickedId: null }),
 
-  open: async (id) => {
+  open: async (id, alternate = false) => {
     try {
-      await bridge.request("openProject", { id });
+      await bridge.request("openProject", { id, alternate });
     } catch (err) {
       console.error("openProject failed:", err);
     }

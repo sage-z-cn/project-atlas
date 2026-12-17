@@ -7,6 +7,14 @@ import { HighlightText } from "../shared/components/HighlightText";
 import { useRubberBand } from "../shared/hooks/useRubberBand";
 import { parseSearchQuery, searchByName } from "../shared/utils/projectSearch";
 import {
+  focusListRow,
+  getPageTargetId,
+  isAlternateOpenModifier,
+  isImeComposing,
+  isPrintableCharKey,
+  typeCharIntoSearchInput,
+} from "../shared/utils/keyboard";
+import {
   useRecentStore,
   type RecentItemDto,
   type RecentAction,
@@ -72,11 +80,16 @@ export function RecentApp() {
   const focusedId = useRecentStore((s) => s.focusedId);
 
   const listRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
 
   const results = useMemo(
     () => searchByName(items, (item) => item.name, searchQuery),
     [items, searchQuery],
+  );
+  const visibleIds = useMemo(
+    () => results.map(({ item }) => item.id),
+    [results],
   );
   const hasQuery = parseSearchQuery(searchQuery).length > 0;
 
@@ -204,6 +217,107 @@ export function RecentApp() {
     },
   });
 
+  // 搜索框 ArrowDown：从当前焦点项进入并前进到下一项；无焦点时落到首项。
+  const enterListFromSearch = useCallback(() => {
+    if (visibleIds.length === 0) return;
+    const store = useRecentStore.getState();
+    const currentIndex = store.focusedId
+      ? visibleIds.indexOf(store.focusedId)
+      : -1;
+    const nextIndex =
+      currentIndex === -1
+        ? 0
+        : Math.min(visibleIds.length - 1, currentIndex + 1);
+    const targetId = visibleIds[nextIndex];
+    store.selectSingle(targetId);
+    focusListRow(listRef.current, ".recent-item", targetId);
+  }, [visibleIds]);
+
+  // PageUp / PageDown：按列表可视高度滚动一页并移动焦点项。
+  const moveListPage = useCallback(
+    (direction: "up" | "down") => {
+      if (visibleIds.length === 0) return;
+      const store = useRecentStore.getState();
+      const targetId = getPageTargetId(
+        listRef.current,
+        ".recent-item",
+        visibleIds,
+        store.focusedId,
+        direction,
+      );
+      if (!targetId) return;
+      store.selectSingle(targetId);
+      focusListRow(listRef.current, ".recent-item", targetId);
+    },
+    [visibleIds],
+  );
+
+  // 搜索框 Enter：直接打开当前聚焦项（搜索时默认第一项；修饰键 = 备用方式）。
+  const handleSearchEnter = useCallback(
+    (alternate: boolean) => {
+      if (!hasQuery || visibleIds.length === 0) return;
+      const store = useRecentStore.getState();
+      const id =
+        store.focusedId && visibleIds.includes(store.focusedId)
+          ? store.focusedId
+          : visibleIds[0];
+      if (store.focusedId !== id) store.selectSingle(id);
+      void store.open(id, alternate);
+    },
+    [hasQuery, visibleIds],
+  );
+
+  // 列表方向键 / Enter：方向键移动焦点，首行 ArrowUp 返回搜索框；直接打字迁回搜索框。
+  const handleListKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if ((e.target as HTMLElement).closest("button")) return;
+      if (isImeComposing(e)) {
+        searchInputRef.current?.focus();
+        return;
+      }
+      if (isPrintableCharKey(e)) {
+        e.preventDefault();
+        typeCharIntoSearchInput(searchInputRef.current, e.key);
+        return;
+      }
+      const store = useRecentStore.getState();
+      if (e.key === "PageDown" || e.key === "PageUp") {
+        e.preventDefault();
+        moveListPage(e.key === "PageDown" ? "down" : "up");
+        return;
+      }
+      if (e.key === "Enter") {
+        const focusedId = store.focusedId;
+        if (!focusedId || !visibleIds.includes(focusedId)) return;
+        e.preventDefault();
+        if (e.repeat) return;
+        void store.open(focusedId, isAlternateOpenModifier(e));
+        return;
+      }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      if (visibleIds.length === 0) return;
+      const currentIndex = store.focusedId
+        ? visibleIds.indexOf(store.focusedId)
+        : -1;
+      if (e.key === "ArrowUp" && currentIndex <= 0) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      e.preventDefault();
+      const nextIndex =
+        e.key === "ArrowDown"
+          ? currentIndex === -1
+            ? 0
+            : Math.min(visibleIds.length - 1, currentIndex + 1)
+          : Math.max(0, currentIndex - 1);
+      const nextId = visibleIds[nextIndex];
+      store.selectSingle(nextId);
+      focusListRow(listRef.current, ".recent-item", nextId);
+    },
+    [visibleIds, moveListPage],
+  );
+
   if (loading && items.length === 0) {
     return <div className="recent-loading">{t("Loading...")}</div>;
   }
@@ -215,8 +329,13 @@ export function RecentApp() {
           value={searchQuery}
           onChange={(query) => useRecentStore.getState().setSearchQuery(query)}
           placeholder={t("Search projects...")}
+          inputRef={searchInputRef}
+          onEnter={handleSearchEnter}
+          onArrowDown={enterListFromSearch}
+          onPageDown={() => moveListPage("down")}
+          onPageUp={() => moveListPage("up")}
         />
-        <div className="recent-list" ref={listRef}>
+        <div className="recent-list" ref={listRef} onKeyDown={handleListKeyDown}>
           {results.length === 0 ? (
             <div className="recent-empty">
               {hasQuery ? t("No matching projects") : t("No recent projects")}
@@ -283,6 +402,7 @@ function ProjectRow({
     <div
       className={className}
       data-id={item.id}
+      tabIndex={-1}
       onClick={onClick}
       onContextMenu={onContextMenu}
       title={item.path}

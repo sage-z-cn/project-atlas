@@ -36,6 +36,29 @@ export function openFolder(uri: vscode.Uri, newWindow: boolean): Thenable<boolea
   return vscode.commands.executeCommand("vscode.openFolder", uri, newWindow) as Thenable<boolean>;
 }
 
+/**
+ * 解析打开目录的窗口目标（newWindow）。
+ * - alternate=false：沿用 openProjectMode 默认策略（ask 弹 QuickPick）。
+ * - alternate=true：与默认方式相反的窗口方式；ask 下直接新窗口，跳过询问。
+ * 返回 null 表示用户取消（仅默认 ask 路径可能）。
+ */
+export async function resolveOpenTarget(
+  alternate: boolean,
+): Promise<boolean | null> {
+  const config = vscode.workspace.getConfiguration("projectAtlas");
+  const mode = config.get<OpenMode>("openProjectMode", "ask");
+  if (alternate) {
+    return mode !== "newWindow";
+  }
+  if (mode === "currentWindow") {return false;}
+  if (mode === "newWindow") {return true;}
+  try {
+    return await resolveOpenMode();
+  } catch {
+    return null;
+  }
+}
+
 export function openInOS(uri: vscode.Uri): void {
   vscode.env.openExternal(uri);
 }
