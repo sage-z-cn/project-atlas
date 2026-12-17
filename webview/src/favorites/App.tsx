@@ -14,6 +14,7 @@ import {
   type FavoriteAction,
 } from "../shared/store/favorites-store";
 import { parseSearchQuery } from "../shared/utils/projectSearch";
+import { useSearchAutoClear } from "../shared/hooks/useSearchAutoClear";
 import {
   focusListRow,
   getPageTargetId,
@@ -83,9 +84,14 @@ export function FavoritesApp() {
   const tree = useFavoritesStore((s) => s.tree);
   const searchQuery = useFavoritesStore((s) => s.searchQuery);
   const loading = useFavoritesStore((s) => s.loading);
+  const openTick = useFavoritesStore((s) => s.openTick);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const clearSearchAfterIdle = useCallback(() => {
+    useFavoritesStore.getState().setSearchQuery("");
+  }, []);
+  useSearchAutoClear(openTick, clearSearchAfterIdle);
 
   const { tree: displayTree, matches } = useMemo(
     () => filterFavoritesTree(tree, searchQuery),

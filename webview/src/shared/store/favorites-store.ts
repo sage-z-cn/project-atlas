@@ -205,6 +205,8 @@ interface FavoritesStore {
   selectedIds: Set<string>;
   focusedId: string | null;
   lastClickedId: string | null;
+  /** 每次成功打开项目递增，用于触发「打开后 15s 空闲清空搜索框」。 */
+  openTick: number;
   expanded: Set<string>;
 
   init: () => Promise<void>;
@@ -278,6 +280,7 @@ export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
   selectedIds: new Set(),
   focusedId: null,
   lastClickedId: null,
+  openTick: 0,
   expanded: new Set(),
   dialog: null,
 
@@ -408,6 +411,7 @@ export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
   open: async (id, alternate = false) => {
     try {
       await bridge.request("openFavorite", { id, alternate });
+      set({ openTick: get().openTick + 1 });
     } catch (err) {
       console.error("openFavorite failed:", err);
     }
@@ -425,6 +429,12 @@ export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
     }
     try {
       for (const id of ids) await bridge.request(action, { id });
+      if (
+        action === "openFavoriteInNewWindow" ||
+        action === "openFavoriteInCurrentWindow"
+      ) {
+        set({ openTick: get().openTick + 1 });
+      }
     } catch (err) {
       console.error(`${action} failed:`, err);
     }

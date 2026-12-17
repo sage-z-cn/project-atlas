@@ -5,6 +5,7 @@ import { ProjectIcon } from "../shared/components/ProjectIcon";
 import { SearchBox } from "../shared/components/SearchBox";
 import { HighlightText } from "../shared/components/HighlightText";
 import { useRubberBand } from "../shared/hooks/useRubberBand";
+import { useSearchAutoClear } from "../shared/hooks/useSearchAutoClear";
 import { parseSearchQuery, searchByName } from "../shared/utils/projectSearch";
 import {
   focusListRow,
@@ -78,10 +79,15 @@ export function RecentApp() {
   const clickMode = useRecentStore((s) => s.clickMode);
   const selectedIds = useRecentStore((s) => s.selectedIds);
   const focusedId = useRecentStore((s) => s.focusedId);
+  const openTick = useRecentStore((s) => s.openTick);
 
   const listRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const clearSearchAfterIdle = useCallback(() => {
+    useRecentStore.getState().setSearchQuery("");
+  }, []);
+  useSearchAutoClear(openTick, clearSearchAfterIdle);
 
   const results = useMemo(
     () => searchByName(items, (item) => item.name, searchQuery),

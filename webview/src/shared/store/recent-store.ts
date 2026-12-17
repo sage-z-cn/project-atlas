@@ -45,6 +45,8 @@ interface RecentStore {
   selectedIds: Set<string>;
   focusedId: string | null;
   lastClickedId: string | null;
+  /** 每次成功打开项目递增，用于触发「打开后 15s 空闲清空搜索框」。 */
+  openTick: number;
   /** 「添加到收藏」选组弹窗（无分组时不弹，直接落根）。 */
   addFavoritePrompt: {
     open: boolean;
@@ -93,6 +95,7 @@ export const useRecentStore = create<RecentStore>((set, get) => ({
   selectedIds: new Set(),
   focusedId: null,
   lastClickedId: null,
+  openTick: 0,
   addFavoritePrompt: { open: false, ids: [], groups: [] },
 
   init: async () => {
@@ -230,6 +233,7 @@ export const useRecentStore = create<RecentStore>((set, get) => ({
   open: async (id, alternate = false) => {
     try {
       await bridge.request("openProject", { id, alternate });
+      set({ openTick: get().openTick + 1 });
     } catch (err) {
       console.error("openProject failed:", err);
     }
@@ -251,6 +255,12 @@ export const useRecentStore = create<RecentStore>((set, get) => ({
           // 这些命令 host 端按单 id 处理；逐个发送（与 legacy contextAction 循环一致）。
           for (const id of ids) {
             await bridge.request(action, { id });
+          }
+          if (
+            action === "openInNewWindow" ||
+            action === "openInCurrentWindow"
+          ) {
+            set({ openTick: get().openTick + 1 });
           }
           break;
         case "removeProject":
