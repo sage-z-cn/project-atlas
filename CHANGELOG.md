@@ -4,6 +4,11 @@ All notable changes to the "project-atlas" extension will be documented in this 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+#### 1.40.0
+**新功能**
+- **收藏与最近项目**: 收藏与最近项目面板新增键盘导航，可用键盘快速移动选择并打开项目
+- **提交列表**: 缩短提交列表中的日期列显示，悬停时可查看完整提交时间
+
 #### 1.39.0
 **新功能**
 - **Search**: 收藏与最近项目视图新增模糊搜索，可快速定位目标项目
