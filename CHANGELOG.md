@@ -4,6 +4,10 @@ All notable changes to the "project-atlas" extension will be documented in this 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+#### 1.40.1
+**新功能**
+- **Search**: 打开项目后 15 秒空闲自动清空搜索框
+
 #### 1.40.0
 **新功能**
 - **收藏与最近项目**: 收藏与最近项目面板新增键盘导航，可用键盘快速移动选择并打开项目
