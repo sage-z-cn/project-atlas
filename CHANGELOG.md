@@ -4,6 +4,10 @@ All notable changes to the "project-atlas" extension will be documented in this 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+#### 1.40.2
+**Bug 修复**
+- **Commit**: 修复切换标签页后虚拟列表未挂载导致的渲染异常
+
 #### 1.40.1
 **新功能**
 - **Search**: 打开项目后 15 秒空闲自动清空搜索框
