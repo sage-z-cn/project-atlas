@@ -31,7 +31,13 @@ export function CommitTab() {
 
   // Scroll container shared with VscodeCommitList's virtualizer — owned here
   // so the DOM structure (.commit-file-list as THE scroller) stays unchanged.
-  const listScrollRef = useRef<HTMLDivElement>(null);
+  // Held in state (via callback ref) rather than a ref object: on tab remount
+  // the list already has `changes` from the store, so there is no follow-up
+  // render after mount — the virtualizer would read a null ref during the
+  // mount layout effect and never attach. Setting state in the callback ref
+  // guarantees the list re-renders once the element exists.
+  const [listScrollElement, setListScrollElement] =
+    useState<HTMLDivElement | null>(null);
 
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -155,9 +161,9 @@ export function CommitTab() {
           仍是唯一的滚动容器（ref 与滚动行为不变），遮罩仅覆盖列表区域，
           不触及提交信息输入框等列表外区域。 */}
       <div className="commit-bulk-list-wrap">
-        <div className="commit-file-list" ref={listScrollRef}>
+        <div className="commit-file-list" ref={setListScrollElement}>
         {commitListStyle === "vscode" ? (
-          <VscodeCommitList scrollRef={listScrollRef} />
+          <VscodeCommitList scrollElement={listScrollElement} />
         ) : (
           <>
             {/* Merge Conflicts */}

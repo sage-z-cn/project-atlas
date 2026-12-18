@@ -66,11 +66,11 @@ type VscodeRow =
 const ROW_HEIGHT = 24;
 
 export function VscodeCommitList({
-  scrollRef,
+  scrollElement,
 }: {
   /** Scroll container (.commit-file-list), owned and rendered by CommitTab so
    *  the DOM structure and scrollbar behavior stay exactly as before. */
-  scrollRef: React.RefObject<HTMLDivElement | null>;
+  scrollElement: HTMLDivElement | null;
 }) {
   // Field-level subscriptions: typing in the commit box, highlight changes,
   // loading flips etc. must not re-render this list.
@@ -198,7 +198,7 @@ export function VscodeCommitList({
 
   const virtualizer = useVirtualizer({
     count: rows.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scrollElement,
     estimateSize: () => ROW_HEIGHT,
     overscan: 20,
     getItemKey: (index) => rows[index].key,

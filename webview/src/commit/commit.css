@@ -364,6 +364,7 @@
   align-items: center;
   padding: 3px 8px 3px 28px;
   cursor: pointer;
+  user-select: none;
   font-size: 13px;
   gap: 4px;
   min-height: 26px;

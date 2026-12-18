@@ -146,6 +146,7 @@
   align-items: center;
   padding: 2px 8px 2px 12px;
   cursor: pointer;
+  user-select: none;
   font-size: 13px;
   gap: 4px;
   min-height: 24px;
