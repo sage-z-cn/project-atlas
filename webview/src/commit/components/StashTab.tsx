@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type StashEntry,
   useCommitStore,
@@ -12,6 +12,7 @@ import { StashContextMenu } from "./StashContextMenu";
 import { StashFileContextMenu } from "./StashFileContextMenu";
 import { DeleteStashesModal } from "./DeleteStashesModal";
 import TrashIcon from "~icons/codicon/trash";
+import BranchIcon from "~icons/codicon/git-branch";
 
 export function StashTab() {
   const { stashes, fetchStashes, stashLoading } = useCommitStore();
@@ -288,11 +289,49 @@ function StashItem({
   onFileContextMenu,
 }: StashItemProps) {
   const dateStr = formatRelativeTime(entry.date);
+  const title = entry.message || t("Changes");
+  // 元信息一行内小字：相对时间 + 文件数 + 分支（非空时，带分支图标）。
+  const countText = t("{0} file(s)", entry.files.length);
+  const infoText = [
+    dateStr,
+    countText,
+    ...(entry.branch ? [entry.branch] : []),
+  ].join("  ");
+
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const [metaDisplay, setMetaDisplay] = useState<
+    "all" | "no-time" | "branch-only"
+  >("all");
+
+  // 宽度不足时按优先级隐藏元信息：先时间、再文件数，分支始终保留。
+  // 通过 scrollWidth 测量真实溢出，文本/字号变化时也能自适应。
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (!row) return;
+
+    const measure = () => {
+      row.dataset.meta = "all";
+      let next: "all" | "no-time" | "branch-only" = "all";
+      if (row.scrollWidth > row.clientWidth) {
+        row.dataset.meta = "no-time";
+        next = row.scrollWidth > row.clientWidth ? "branch-only" : "no-time";
+      }
+      row.dataset.meta = next;
+      setMetaDisplay((prev) => (prev === next ? prev : next));
+    };
+
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [title, infoText]);
 
   return (
     <div className="stash-item-container" onContextMenu={onContextMenu}>
       <div
         className={`stash-item-row${selected ? " selected" : ""}`}
+        data-meta={metaDisplay}
+        ref={rowRef}
         onClick={onToggle}
       >
         <input
@@ -301,14 +340,23 @@ function StashItem({
           checked={selected}
           onChange={onToggleSelect}
           onClick={(e) => e.stopPropagation()}
-          aria-label={entry.message || t("Changes")}
+          aria-label={title}
         />
-        <span className="stash-item-title">{entry.message || t("Changes")}</span>
-        {/* 元信息一行内小字：branch（贮藏时所在分支，非空时）+ 文件数 + 相对时间。 */}
-        <span className="stash-item-info">
-          {entry.branch ? `${entry.branch}, ` : ""}
-          {t("{0} file(s)", entry.files.length)},{" "}
-          {dateStr}
+        <span className="stash-item-title" title={title}>
+          {title}
+        </span>
+        <span
+          className={`stash-item-info${entry.branch ? " has-branch" : ""}`}
+          title={infoText}
+        >
+          <span className="stash-item-time">{dateStr}</span>
+          <span className="stash-item-count">{countText}</span>
+          {entry.branch && (
+            <span className="stash-item-branch">
+              <BranchIcon className="stash-item-branch-icon" />
+              {entry.branch}
+            </span>
+          )}
         </span>
         <span className={`stash-item-chevron ${expanded ? "" : "collapsed"}`}>
           <ChevronIcon />

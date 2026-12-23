@@ -64,7 +64,9 @@ export const VscodeGroupHeaderRow = memo(function VscodeGroupHeaderRow({
       </span>
       <span className="vscode-scm-group-label">{label}</span>
       <span className="vscode-scm-group-tail">
-      <span className="vscode-scm-group-actions">
+      <span
+        className={`vscode-scm-group-actions${groupType === "merge" ? " vscode-scm-group-actions--persistent" : ""}`}
+      >
         {groupType === "merge" && (
           <button
             type="button"

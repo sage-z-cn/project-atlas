@@ -171,7 +171,9 @@ export function Toolbar({
   ]);
 
   return (
-    <div className="commit-toolbar">
+    <div
+      className={`commit-toolbar${hasRemote ? " commit-toolbar--has-remote" : ""}`}
+    >
       {/* Refresh group: local refresh + remote fetch */}
       <Tooltip text={t("Refresh")}>
         <button
@@ -253,24 +255,26 @@ export function Toolbar({
 
       <div className="commit-toolbar-spacer" />
 
-      <Tooltip text={t("Expand All")}>
-        <button
-          type="button"
-          className="commit-toolbar-btn"
-          onClick={handleExpandAll}
-        >
-          <ExpandAllIcon />
-        </button>
-      </Tooltip>
-      <Tooltip text={t("Collapse All")}>
-        <button
-          type="button"
-          className="commit-toolbar-btn"
-          onClick={handleCollapseAll}
-        >
-          <CollapseAllIcon />
-        </button>
-      </Tooltip>
+      <span className="commit-toolbar-bulk-group">
+        <Tooltip text={t("Expand All")}>
+          <button
+            type="button"
+            className="commit-toolbar-btn"
+            onClick={handleExpandAll}
+          >
+            <ExpandAllIcon />
+          </button>
+        </Tooltip>
+        <Tooltip text={t("Collapse All")}>
+          <button
+            type="button"
+            className="commit-toolbar-btn"
+            onClick={handleCollapseAll}
+          >
+            <CollapseAllIcon />
+          </button>
+        </Tooltip>
+      </span>
       <div style={{ position: "relative" }}>
         <Tooltip text={t("Options")}>
           <button

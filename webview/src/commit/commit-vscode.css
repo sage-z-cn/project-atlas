@@ -107,13 +107,28 @@
   background: var(--vscode-list-hoverBackground);
 }
 
+/* Merge group's Resolve button is always visible: it sits inline in the
+   header tail instead of floating as a hover overlay, so it never needs a
+   backdrop and never overlaps the label or count badge. */
+.vscode-scm-group-actions--persistent {
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+  background: transparent;
+  margin-right: 2px;
+}
+
+.vscode-scm-group-header:hover .vscode-scm-group-actions--persistent {
+  background: transparent;
+}
+
 .vscode-scm-group-action-btn {
   display: flex;
   align-items: center;
   justify-content: center;
   height: 20px;
   min-width: 20px;
-  padding: 0 4px;
+  padding: 0 6px;
   border: none;
   background: transparent;
   color: var(--vscode-foreground);
@@ -122,12 +137,33 @@
   opacity: 0.85;
   font-size: 11px;
   font-weight: 600;
+  line-height: 1;
   letter-spacing: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .vscode-scm-group-action-btn:hover:not(:disabled) {
   background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.31));
   opacity: 1;
+}
+
+/* Always-visible Resolve button gets a compact secondary-button surface so
+   it reads as an action without relying on hover feedback. */
+.vscode-scm-group-actions--persistent .vscode-scm-group-action-btn {
+  height: 18px;
+  padding: 0 8px;
+  opacity: 1;
+  background: var(--vscode-button-secondaryBackground, rgba(90, 93, 94, 0.31));
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+}
+
+.vscode-scm-group-actions--persistent
+  .vscode-scm-group-action-btn:hover:not(:disabled) {
+  background: var(
+    --vscode-button-secondaryHoverBackground,
+    var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.45))
+  );
 }
 
 .vscode-scm-group-action-btn svg {

@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { t } from "../../shared/i18n";
 import { useCommitStore } from "../../shared/store/commit-store";
 import { ModalOverlay } from "../../shared/components/Modal";
+import "../../shared/components/Dialog.css";
 import CloseIcon from "~icons/codicon/close";
 
 // ── Stash message prompt modal ───────────────────────────────────────────────
@@ -126,13 +127,11 @@ function StashPromptCard() {
       initialFocusRef={inputRef}
       cardClass="modal-sm"
     >
-      <div className="new-version-modal-head">
-        <span className="new-version-modal-title">
-          {t("Stash Changes...")}
-        </span>
+      <div className="dialog-head">
+        <span className="dialog-title">{t("Stash Changes...")}</span>
         <button
           type="button"
-          className="commit-message-banner-close"
+          className="dialog-close"
           aria-label={t("Cancel")}
           onClick={cancel}
         >
@@ -192,21 +191,21 @@ function StashPromptCard() {
       {/* "changes" 范围与 Staged 有交集时：按路径贮藏会连带已暂存改动，
           弱化小字提示。 */}
       {showScope && scope === "changes" && changesOverlapsStaged && (
-        <div className="new-version-prompt-help">
+        <div className="dialog-help">
           {t(
             "Stashing will include all changes to the selected files, including staged ones.",
           )}
         </div>
       )}
 
-      <div className="new-version-prompt-help">
+      <label className="dialog-help" htmlFor="stash-prompt-message">
         {t("Enter stash message (optional):")}
-      </div>
-
+      </label>
       <input
         ref={inputRef}
+        id="stash-prompt-message"
         type="text"
-        className="stash-prompt-input"
+        className="dialog-input"
         value={value}
         placeholder={t("Stashed changes")}
         spellCheck={false}
@@ -219,14 +218,18 @@ function StashPromptCard() {
         }}
       />
 
-      <div className="new-version-prompt-actions">
-        <span className="new-version-prompt-spacer" />
-        <button type="button" className="btn btn-secondary" onClick={cancel}>
+      <div className="dialog-actions">
+        <span className="dialog-spacer" />
+        <button
+          type="button"
+          className="dialog-btn dialog-btn-secondary"
+          onClick={cancel}
+        >
           {t("Cancel")}
         </button>
         <button
           type="button"
-          className="btn btn-primary"
+          className="dialog-btn dialog-btn-primary"
           onClick={confirm}
           disabled={allScopesUnavailable}
         >

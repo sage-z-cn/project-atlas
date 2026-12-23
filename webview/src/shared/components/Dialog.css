@@ -84,6 +84,17 @@
   transition: border-color 0.15s ease;
 }
 
+/* 深色主题下弹窗底色（menu-background）通常较浅，input-background 混入
+ * 前景提亮后与弹窗底色过于接近；改用更深的 editor-background 拉开层次。
+ * Webview 在 body 上挂 vscode-dark / vscode-high-contrast 类标记主题（部分
+ * 版本另有 data-vscode-theme-kind 属性），两种标记都要覆盖。 */
+body.vscode-dark .dialog-input,
+body.vscode-high-contrast .dialog-input,
+[data-vscode-theme-kind="dark"] .dialog-input,
+[data-vscode-theme-kind="hc-dark"] .dialog-input {
+  background: var(--vscode-editor-background, #1e1e1e);
+}
+
 .dialog-input:focus {
   border-color: var(--vscode-focusBorder, #007fd4);
 }

@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import type { StashEntry } from "../../shared/store/commit-store";
 import { useCommitStore } from "../../shared/store/commit-store";
 import { useContextMenuOverlay } from "../../shared/hooks/useContextMenuOverlay";
+import { useContextMenuPosition } from "../../shared/hooks/useContextMenuPosition";
 import { t } from "../../shared/i18n";
 
 interface StashContextMenuProps {
@@ -23,12 +24,13 @@ export function StashContextMenu({
   onClose,
 }: StashContextMenuProps) {
   const menuRef = useContextMenuOverlay(onClose);
+  const position = useContextMenuPosition(menuRef, x, y);
   const { unstashChanges, requestDeleteStash, stashLoading } = useCommitStore();
 
   const style: React.CSSProperties = {
     position: "fixed",
-    left: x,
-    top: y,
+    left: position.left,
+    top: position.top,
     zIndex: 1000,
   };
 

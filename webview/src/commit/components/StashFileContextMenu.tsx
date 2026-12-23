@@ -3,6 +3,7 @@ import { bridge } from "../../shared/bridge";
 import { t } from "../../shared/i18n";
 import { useCommitStore } from "../../shared/store/commit-store";
 import { useContextMenuOverlay } from "../../shared/hooks/useContextMenuOverlay";
+import { useContextMenuPosition } from "../../shared/hooks/useContextMenuPosition";
 import LocationIcon from "~icons/codicon/location";
 
 interface StashFileContextMenuProps {
@@ -22,6 +23,7 @@ export function StashFileContextMenu({
   onClose,
 }: StashFileContextMenuProps) {
   const menuRef = useContextMenuOverlay(onClose);
+  const position = useContextMenuPosition(menuRef, x, y);
   const { requestUnstashFile, stashLoading } = useCommitStore();
   // 菜单打开时快照 repoPath：菜单开启期间 repo 切换的话，请求不能漂移到
   // 新 repo（repoChanged 会清空 stashes，此菜单随数据失效关闭）。
@@ -29,8 +31,8 @@ export function StashFileContextMenu({
 
   const style: React.CSSProperties = {
     position: "fixed",
-    left: x,
-    top: y,
+    left: position.left,
+    top: position.top,
     zIndex: 1000,
   };
 
