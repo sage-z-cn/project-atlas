@@ -278,6 +278,12 @@ function tagsToFlatTree(tags: TagInfo[]): TreeNode[] {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Tags listed before the unfiltered list folds the rest behind "View More".
+ * Tags arrive newest-first, so the listed page is the most recent ones.
+ */
+const TAG_LIST_LIMIT = 20;
+
 function collectVisibleLeaves(
   nodes: TreeNode[],
   collapsed: Record<string, boolean>,
@@ -342,6 +348,7 @@ export function BranchTree({
 } = {}) {
   const branches = usePanelStore((s) => s.branches);
   const tags = usePanelStore((s) => s.tags);
+  const currentRepoPath = usePanelStore((s) => s.currentRepoPath);
   const commits = usePanelStore((s) => s.commits);
   const currentBranch = usePanelStore((s) => s.currentBranch);
   const remoteUrls = usePanelStore((s) => s.remoteUrls);
@@ -359,6 +366,12 @@ export function BranchTree({
   const [currentBranchRowSelected, setCurrentBranchRowSelected] =
     useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+
+  // Repo whose tag list was expanded via "View More". Keyed by repo so
+  // switching repositories starts from the folded list again.
+  const [expandedTagRepo, setExpandedTagRepo] = useState<string | null>(null);
+  const showAllTags =
+    currentRepoPath !== null && expandedTagRepo === currentRepoPath;
 
   // Context menu state
   const [contextMenu, setContextMenu] = useState<{
@@ -527,9 +540,17 @@ export function BranchTree({
     (t) =>
       !searchQuery || t.name.toLowerCase().includes(searchQuery.toLowerCase()),
   );
+  // The limit only folds the unfiltered list. A search always lists every
+  // match, so tags beyond the first page stay reachable by name.
+  const foldTags =
+    !searchQuery && !showAllTags && filteredTags.length > TAG_LIST_LIMIT;
+  const listedTags = foldTags
+    ? filteredTags.slice(0, TAG_LIST_LIMIT)
+    : filteredTags;
+  const hiddenTagCount = filteredTags.length - listedTags.length;
   const tagTree = branchGroupByDirectory
-    ? tagsToTree(filteredTags)
-    : tagsToFlatTree(filteredTags);
+    ? tagsToTree(listedTags)
+    : tagsToFlatTree(listedTags);
 
   const allVisibleBranches: string[] = [
     ...(!collapsed.local
@@ -591,7 +612,8 @@ export function BranchTree({
         }}
         onManageRemotes={() => setShowManageRemotes(true)}
       />
-      {/* Outer column: repo list pinned at top; only the lower half scrolls. */}
+      {/* Outer column: repo list, search and current branch pinned at top;
+          only the branch/tag trees scroll. */}
       <div
         ref={containerRef}
         style={{
@@ -620,16 +642,9 @@ export function BranchTree({
           }}
         />
 
-        {/* Scrollable lower half: search + current branch + branch/tag trees.
-            Plain block (not flex) so children keep natural height and the
-            container scrolls instead of squashing flex items. */}
-        <div
-          style={{
-            flex: 1,
-            minHeight: 0,
-            overflow: "auto",
-          }}
-        >
+        {/* Pinned header: search + current branch stay put while the
+            branch/tag trees below scroll. */}
+        <div style={{ flexShrink: 0 }}>
         <div
           style={{
             padding: "4px 8px",
@@ -758,6 +773,26 @@ export function BranchTree({
           </div>
         )}
 
+        <div
+          style={{
+            height: 1,
+            background: "var(--border)",
+            flexShrink: 0,
+          }}
+        />
+        </div>
+
+        {/* Scrollable lower half: branch/tag trees only — search + current
+            branch are pinned above. Plain block (not flex) so children keep
+            natural height and the container scrolls instead of squashing
+            flex items. */}
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflow: "auto",
+          }}
+        >
         {/* Local */}
         <GroupSection
           title={t("Local")}
@@ -841,6 +876,16 @@ export function BranchTree({
                 onTagContextMenu={handleTagContextMenu}
               />
             ))}
+            {foldTags && (
+              <button
+                type="button"
+                className="tag-view-more"
+                onClick={() => setExpandedTagRepo(currentRepoPath)}
+              >
+                {t("View More")}
+                <span className="tag-view-more-count">+{hiddenTagCount}</span>
+              </button>
+            )}
             </GroupSection>
           )}
         </div>

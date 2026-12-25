@@ -684,5 +684,6 @@
   "No Git repository found in deeper folders.": "更深层目录中未找到 Git 仓库。",
   "Search projects...": "搜索项目...",
   "No matching projects": "没有匹配的项目",
-  "Clear search": "清除搜索"
+  "Clear search": "清除搜索",
+  "View More": "查看更多"
 }

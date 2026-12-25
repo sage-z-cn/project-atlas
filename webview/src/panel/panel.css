@@ -80,3 +80,37 @@
   margin-right: 2px;
   opacity: 0.7;
 }
+
+/* ─── 标签列表「查看更多」按钮 ─────────────────────────────────────
+ * 未搜索且标签数超过上限时接在已列出的标签之后，点击后展开全部。
+ * 覆盖全局 button 的实心样式：纯文字、透明背景，悬停时给出行高亮。
+ * 文字与标签名左对齐：左缩进 = 标签行缩进 36px + 图标 14px + 间距 4px。 */
+button.tag-view-more {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 4px 8px 4px 54px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--description-fg, #999);
+  text-align: left;
+  white-space: nowrap;
+}
+
+button.tag-view-more:hover:not(:disabled) {
+  background: var(--hover-bg);
+  color: var(--app-fg, #ccc);
+}
+
+button.tag-view-more:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #3574f0);
+  outline-offset: -1px;
+}
+
+/* 被折叠的标签数，沿用标签行日期的弱化样式与间距 */
+.tag-view-more-count {
+  margin-left: 6px;
+  font-size: 0.85em;
+  opacity: 0.6;
+}
