@@ -63,9 +63,9 @@ export type CommandType =
   | "createBranch"
   | "deleteBranch"
   | "renameBranch"
-  // 分支上游：setBranchUpstream 只传 branchName 时扩展侧 QuickPick 远程分支；
-  // 只传 remoteBranch 时 QuickPick 本地分支；两者都传则直接设置。
-  // unsetBranchUpstream 取消本地分支跟踪。
+  // 分支上游：setBranchUpstream 需同时给出 branchName（本地分支）与
+  // remoteBranch（远程跟踪分支，如 origin/main）——选择在 webview 内的对话框
+  // 完成，扩展侧直接执行。unsetBranchUpstream 取消本地分支跟踪。
   | "setBranchUpstream"
   | "unsetBranchUpstream"
   | "mergeBranch"
@@ -116,6 +116,10 @@ export type CommandType =
   | "navigateToHead"
   | "locateCommitInLog"
   | "consumePendingFocus"
+  // 取回 host 暂存的「打开分支切换浮层」请求（状态栏点击时目标面板可能尚未
+  // 挂载）。params.host 为 "commit" | "log"，仅匹配且未过期的面板取到
+  // { repoPath }，其余（含重复取）得到 { repoPath: null }。
+  | "consumePendingBranchSwitcher"
   | "toggleBranchGroupByDirectory"
   | "setSingleClickAction"
   | "toggleShowTags"
@@ -231,6 +235,10 @@ export type EventType =
   | "gitConfigChanged"
   | "aiConfigChanged"
   | "focusCommit"
+  // 打开分支切换浮层（状态栏点击）：data 为 { host: "commit" | "log",
+  // repoPath }。广播面向所有 webview，只有 host 匹配的面板（commit 面板，
+  // 或其被禁用时的日志面板）在 RepoSelector 上打开浮层。
+  | "showBranchSwitcher"
   // commit 面板内部 tab 切换（git-atlas.newVersion 命令 → newVersion tab）
   | "switchTab"
   // 打开 commit 面板「同步仓库（拉取 / 推送）」勾选弹窗（view/title 命令）

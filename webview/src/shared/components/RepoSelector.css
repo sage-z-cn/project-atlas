@@ -191,6 +191,59 @@
   flex: 1 3 auto;
 }
 
+/* ─── Branch switch trigger ────────────────────────────────────────────
+ * .repo-branch 只是布局容器（撑满 chip 中段），真正可点的是内层
+ * .repo-branch-trigger：点它弹出该仓库的分支切换浮层，chip 其余区域仍是
+ * 「切换当前仓库」。高亮只落在标签周围，不铺满中段空白；padding 与负
+ * margin 抵消，静止时的布局与纯标签完全一致。容器不再裁切（省略号由
+ * .branch-name 自己负责），负 margin 的高亮才不会被切掉一圈。 */
+.repo-selector .repo-chip .repo-branch {
+  overflow: visible;
+}
+
+.repo-selector .repo-chip .repo-branch-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 3px;
+  margin: -1px -3px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.repo-selector .repo-chip .repo-branch-trigger:hover,
+.repo-selector .repo-chip .repo-branch-trigger:focus-visible {
+  outline: none;
+  background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.31));
+}
+
+/* 下拉指示箭头：静止时宽度为 0（不挤占分支名），chip 悬停 / 触发器聚焦 /
+ * 浮层打开时展开。 */
+.repo-selector .repo-chip .repo-branch-chevron {
+  width: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition:
+    width 0.12s,
+    opacity 0.12s;
+}
+
+.repo-selector .repo-chip:hover .repo-branch-chevron,
+.repo-selector
+  .repo-chip
+  .repo-branch-trigger:focus-visible
+  .repo-branch-chevron,
+.repo-selector
+  .repo-chip
+  .repo-branch-trigger[aria-expanded="true"]
+  .repo-branch-chevron {
+  width: 12px;
+  opacity: 0.7;
+}
+
 /* unplugin-icons renders <svg> inline by default, whose baseline adds a gap
  * below the glyph and breaks vertical centering inside the flex chip. Force
  * block layout so align-items:center centers it cleanly. */
@@ -255,6 +308,8 @@
  * resting background is preserved by mirroring it onto :hover so hover
  * becomes a no-op — horizontal uses a deeper tint than vertical, so both are
  * mirrored to match their respective resting states (see rules above).
+ * The branch label is the one interactive part (branch switcher); its own
+ * cursor / hover rules above still apply.
  */
 .repo-selector.readonly .repo-chip {
   cursor: default;

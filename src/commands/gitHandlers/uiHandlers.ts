@@ -2,16 +2,18 @@ import * as vscode from "vscode";
 import type { GitHandlerContext } from "../gitContext";
 
 /**
- * UI helper handlers: filesystem open, input/error/info dialogs, clipboard,
+ * UI helper handlers: filesystem open, error/info notifications, clipboard,
  * system-explorer reveal, and webview-only preference toggles.
  *
- * Extracted from reference project extension.ts. None of these touch git, so
- * none use requireGit. The preference handlers (toggleFavorite /
- * toggleBranchGroupByDirectory / setSingleClickAction / toggleShowTags) are
- * effectively no-ops on the extension host because their state lives in the
- * webview; they remain registered so the protocol contract stays symmetric.
- * navigateToHead is the exception — it fans out a gitStateChanged event with
- * a navigateToHead scope so the graph panel can scroll to the branch tip.
+ * None of these touch git, so none use requireGit. Inputs that used to go
+ * through a native `showInputBox` are webview dialogs now (shared
+ * PromptDialog), so no handler here opens a native input or pick UI. The
+ * preference handlers (toggleFavorite / toggleBranchGroupByDirectory /
+ * setSingleClickAction / toggleShowTags) are effectively no-ops on the
+ * extension host because their state lives in the webview; they remain
+ * registered so the protocol contract stays symmetric. navigateToHead is the
+ * exception — it fans out a gitStateChanged event with a navigateToHead scope
+ * so the graph panel can scroll to the branch tip.
  */
 export function registerUiHandlers(ctx: GitHandlerContext): void {
   const { messageRouter } = ctx;
@@ -64,18 +66,6 @@ export function registerUiHandlers(ctx: GitHandlerContext): void {
       : vscode.Uri.file(filePath);
     await vscode.commands.executeCommand("git-atlas.showFileHistory", absUri);
     return { success: true };
-  });
-
-  messageRouter.handle("showInputBox", async (params) => {
-    const prompt = params.prompt as string | undefined;
-    const value = params.value as string | undefined;
-    const placeHolder = params.placeHolder as string | undefined;
-    const result = await vscode.window.showInputBox({
-      prompt,
-      value,
-      placeHolder,
-    });
-    return { value: result ?? null };
   });
 
   messageRouter.handle("showErrorNotification", async (params) => {

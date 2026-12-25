@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { bridge, bridgeWithProgress } from "../../shared/bridge";
 import { t } from "../../shared/i18n";
 import { requestConfirm } from "../../shared/store/confirm-store";
+import { requestPrompt } from "../../shared/store/prompt-store";
+import { gitErrorMessage } from "../../shared/utils/branchCheckout";
 import { usePanelStore } from "../../shared/store/panel-store";
 import type { Commit } from "../../shared/types/git";
 
@@ -382,43 +384,47 @@ export function CommitContextMenu({
     }
   };
 
-  const handleNewBranch = async () => {
+  const handleNewBranch = () => {
     onClose();
     if (onCreateBranch) {
       onCreateBranch(commit.hash, "");
       return;
     }
-    // Fallback to showInputBox if no dialog handler provided
-    const result = (await bridge.request("showInputBox", {
-      prompt: t("Create new branch from {0}:", shortHash),
-      placeHolder: "branch-name",
-    })) as { value: string | null };
-    if (!result.value || !result.value.trim()) return;
-    try {
-      await bridge.request("createBranchFromCommit", {
-        branchName: result.value.trim(),
-        hash: commit.hash,
-      });
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
+    // No dialog handler provided: webview 内的 PromptDialog（从该提交建分支，不切换）。
+    void requestPrompt({
+      title: t("Create Branch"),
+      label: t("Create new branch from {0}:", shortHash),
+      placeholder: "branch-name",
+      confirmLabel: t("Create"),
+      onSubmit: async (branchName) => {
+        try {
+          await bridge.request("createBranchFromCommit", {
+            branchName,
+            hash: commit.hash,
+          });
+        } catch (err) {
+          return gitErrorMessage(err);
+        }
+      },
+    });
   };
 
-  const handleNewTag = async () => {
+  const handleNewTag = () => {
     onClose();
-    const result = (await bridge.request("showInputBox", {
-      prompt: t("Create tag at {0}:", shortHash),
-      placeHolder: "tag-name",
-    })) as { value: string | null };
-    if (!result.value || !result.value.trim()) return;
-    try {
-      await bridge.request("createTag", {
-        tagName: result.value.trim(),
-        hash: commit.hash,
-      });
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
+    // 轻量标签：只要名字。需要附注信息时走分支侧栏的 CreateTagDialog。
+    void requestPrompt({
+      title: t("Create Tag"),
+      label: t("Create tag at {0}:", shortHash),
+      placeholder: "tag-name",
+      confirmLabel: t("Create"),
+      onSubmit: async (tagName) => {
+        try {
+          await bridge.request("createTag", { tagName, hash: commit.hash });
+        } catch (err) {
+          return gitErrorMessage(err);
+        }
+      },
+    });
   };
 
   const filter = usePanelStore((s) => s.filter);

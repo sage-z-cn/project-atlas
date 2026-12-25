@@ -12,6 +12,7 @@ import { t } from "../i18n";
 import { applyRepoOrder } from "../utils/repoOrder";
 import type { RepoFetchResult, RepoInfo, RepoStatus } from "../types/git";
 import { dirCollapseKey } from "../../commit/utils/dirTree";
+import type { BranchChangeReason } from "../utils/branchCheckout";
 
 export type { StashEntry };
 
@@ -310,6 +311,15 @@ interface CommitStore {
   initRepo: () => Promise<void>;
   /** Fetch ahead/behind/dirty counts for every repo (drives the chip badges). */
   fetchRepoStatuses: (repoPaths?: string[]) => Promise<void>;
+  /**
+   * RepoSelector 的分支操作（检出 / 新建 / 菜单里的重命名、上游、合并、
+   * 变基、更新……）完成后结算。目标是 repoPath（不一定是当前仓库）：只刷该
+   * 仓库的 chip；目标为当前仓库时另外重拉更改 / stash，且只有检出类操作
+   * （reason === "checkout"）才重置 amend——输入框里可能回填着上一个分支
+   * HEAD 的提交信息，切换分支后不退出 amend 会把它覆盖到新分支的 HEAD 提交
+   * 上；重命名 / 设置上游等不移动 HEAD 的操作不能动用户勾着的 amend。
+   */
+  branchCheckoutDone: (repoPath: string, reason: BranchChangeReason) => void;
   /**
    * 对 repoPaths（缺省全部）执行 host 侧 `git fetch`，检查远端更新。
    *
@@ -959,6 +969,19 @@ export const useCommitStore = create<CommitStore>((set, get) => ({
       console.error("fetchHasRemote failed:", err);
       // 保持乐观 true：fetch 失败不误隐藏按钮，后端执行层门槛兜底。
     }
+  },
+
+  branchCheckoutDone(repoPath, reason) {
+    if (repoPath === get().currentRepoPath) {
+      // 输入框内容保留（按仓库保存的草稿，与分支无关），只有检出 / 新建
+      // 并切换才退出 amend；其余操作（重命名、设置上游、合并、变基、更新……）
+      // 不移动 HEAD，不动用户勾着的 amend。
+      if (reason === "checkout") set({ amend: false });
+      // 立即重拉，不等 gitStateChanged 的 400ms 合并窗口——分支操作后的
+      // 更改列表应该马上反映最新状态。
+      void get().refresh();
+    }
+    void get().fetchRepoStatuses([repoPath]);
   },
 
   async fetchChanges(opts) {

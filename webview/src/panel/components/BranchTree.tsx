@@ -7,112 +7,39 @@ import { usePreventSelect } from "../../shared/hooks/usePreventSelect";
 import { t } from "../../shared/i18n";
 import { requestConfirm } from "../../shared/store/confirm-store";
 import { usePanelStore } from "../../shared/store/panel-store";
+import { gitErrorMessage } from "../../shared/utils/branchCheckout";
 import type { BranchInfo, TagInfo, Commit } from "../../shared/types/git";
 import { RepoSelector } from "../../shared/components/RepoSelector";
+import {
+  BranchContextMenu,
+  copyRemoteUrl,
+} from "../../shared/components/BranchContextMenu";
 import { BranchSidebar as BranchSidebarComponent } from "./BranchSidebar";
 import { CreateBranchDialog } from "./CreateBranchDialog";
 import { CreateTagDialog } from "./CreateTagDialog";
 import { ManageRemotesDialog } from "./ManageRemotesDialog";
+import { UpstreamPickerDialog } from "../../shared/components/UpstreamPickerDialog";
+import {
+  IconBranch,
+  IconChevronDown,
+  IconChevronRight,
+  IconFolder,
+  IconTag,
+} from "../../shared/components/BranchIcons";
+import {
+  branchesToFlatTree,
+  branchesToTree,
+  moveCurrentToTop,
+  tagsToFlatTree,
+  tagsToTree,
+  type TreeNode,
+} from "../../shared/utils/branchTree";
 import IconStarFilled from "~icons/codicon/star-full";
 
 // ---------------------------------------------------------------------------
-// Inline SVG Icons (stroke-based, IDEA style)
+// Tag-only inline SVG icon. The branch / folder / chevron icons shared with
+// the repo-chip branch popover live in shared/components/BranchIcons.tsx.
 // ---------------------------------------------------------------------------
-
-function IconChevronDown({ style }: { style?: React.CSSProperties }) {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      style={{ verticalAlign: "middle", ...style }}
-    >
-      <polyline points="4,6 8,10 12,6" />
-    </svg>
-  );
-}
-
-function IconChevronRight({ style }: { style?: React.CSSProperties }) {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      style={{ verticalAlign: "middle", ...style }}
-    >
-      <polyline points="6,4 10,8 6,12" />
-    </svg>
-  );
-}
-
-function IconFolder({ style }: { style?: React.CSSProperties }) {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      style={{ verticalAlign: "middle", ...style }}
-    >
-      <path
-        d="M8.10584 4.34613L8.25344 4.5H8.46667H13C13.8284 4.5 14.5 5.17157 14.5 6V12.1333C14.5 12.9529 13.932 13.5 13.3667 13.5H2.63333C2.06804 13.5 1.5 12.9529 1.5 12.1333V3.86667C1.5 3.04707 2.06804 2.5 2.63333 2.5H6.1217C6.25792 2.5 6.38824 2.55557 6.48253 2.65387L8.10584 4.34613Z"
-        fill="currentColor"
-        fillOpacity={0.15}
-        stroke="currentColor"
-      />
-    </svg>
-  );
-}
-
-function IconBranch({ style }: { style?: React.CSSProperties }) {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      style={{ verticalAlign: "middle", ...style }}
-    >
-      <circle cx="4.5" cy="4" r="2" stroke="currentColor" />
-      <path
-        d="M4.5 11.5H8.5C9.60457 11.5 10.5 10.6046 10.5 9.5V9.5V8"
-        stroke="currentColor"
-      />
-      <path
-        d="M4.5 6.5L4.5 14.5"
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="10.5" cy="6" r="2" stroke="currentColor" />
-    </svg>
-  );
-}
-
-function IconTag({ style }: { style?: React.CSSProperties }) {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      style={{ verticalAlign: "middle", ...style }}
-    >
-      <path d="M3 2.5h4.5l6 6-4.5 4.5-6-6V2.5z" stroke="currentColor" />
-      <circle cx="5.5" cy="5" r="1" fill="currentColor" />
-    </svg>
-  );
-}
-
 function IconTagOutline({ style }: { style?: React.CSSProperties }) {
   return (
     <svg
@@ -131,147 +58,6 @@ function IconTagOutline({ style }: { style?: React.CSSProperties }) {
       <circle cx="5.5" cy="5" r="1" fill="currentColor" />
     </svg>
   );
-}
-
-// ---------------------------------------------------------------------------
-// Tree data structure
-// ---------------------------------------------------------------------------
-
-interface TreeNode {
-  name: string; // segment name, e.g. "feature"
-  fullPath: string; // full joined path, e.g. "feature/auth"
-  children: TreeNode[];
-  branch?: BranchInfo; // only on leaf nodes
-  tag?: TagInfo; // only on leaf nodes (for tag trees)
-  isLeaf: boolean;
-}
-
-function buildTree(
-  items: { segments: string[]; branch?: BranchInfo; tag?: TagInfo }[],
-): TreeNode[] {
-  const roots: TreeNode[] = [];
-
-  for (const item of items) {
-    const { segments } = item;
-    let siblings = roots;
-
-    for (let i = 0; i < segments.length; i++) {
-      const seg = segments[i];
-      const isLast = i === segments.length - 1;
-      const fullPath = segments.slice(0, i + 1).join("/");
-
-      let existing = siblings.find(
-        (n) => n.name === seg && n.isLeaf === isLast,
-      );
-      // For intermediate nodes, match any non-leaf with the same name
-      if (!existing && !isLast) {
-        existing = siblings.find((n) => n.name === seg && !n.isLeaf);
-      }
-
-      if (existing) {
-        siblings = existing.children;
-      } else {
-        const node: TreeNode = {
-          name: seg,
-          fullPath,
-          children: [],
-          isLeaf: isLast,
-          branch: isLast ? item.branch : undefined,
-          tag: isLast ? item.tag : undefined,
-        };
-        siblings.push(node);
-        siblings = node.children;
-      }
-    }
-  }
-
-  sortTreeNodes(roots);
-  return roots;
-}
-
-function containsCurrentBranch(node: TreeNode): boolean {
-  if (node.isLeaf) {
-    return !!node.branch?.isCurrent;
-  }
-  return node.children.some(containsCurrentBranch);
-}
-
-function sortTreeNodes(nodes: TreeNode[]): void {
-  nodes.sort((a, b) => {
-    // Current branch (or folder containing it) always comes first.
-    const aCurrent = a.isLeaf
-      ? !!a.branch?.isCurrent
-      : containsCurrentBranch(a);
-    const bCurrent = b.isLeaf
-      ? !!b.branch?.isCurrent
-      : containsCurrentBranch(b);
-    if (aCurrent !== bCurrent) {
-      return aCurrent ? -1 : 1;
-    }
-    // Folders first, leaves after.
-    if (a.isLeaf !== b.isLeaf) {
-      return a.isLeaf ? 1 : -1;
-    }
-    // Tags sorted by creator date, newest first; other leaves by name.
-    if (a.isLeaf && b.isLeaf && a.tag && b.tag) {
-      const aDate = Number(a.tag.date ?? 0);
-      const bDate = Number(b.tag.date ?? 0);
-      return bDate - aDate;
-    }
-    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-  });
-
-  for (const node of nodes) {
-    if (!node.isLeaf && node.children.length > 0) {
-      sortTreeNodes(node.children);
-    }
-  }
-}
-
-function branchesToTree(branches: BranchInfo[]): TreeNode[] {
-  return buildTree(
-    branches.map((b) => ({
-      segments: b.name.split("/"),
-      branch: b,
-    })),
-  );
-}
-
-function branchesToFlatTree(branches: BranchInfo[]): TreeNode[] {
-  const nodes: TreeNode[] = branches.map((b) => ({
-    name: b.name,
-    fullPath: b.name,
-    children: [],
-    branch: b,
-    isLeaf: true,
-  }));
-  // Sort: current branch first, then alphabetical
-  nodes.sort((a, b) => {
-    const aCurrent = !!a.branch?.isCurrent;
-    const bCurrent = !!b.branch?.isCurrent;
-    if (aCurrent !== bCurrent) return aCurrent ? -1 : 1;
-    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-  });
-  return nodes;
-}
-
-function tagsToTree(tags: TagInfo[]): TreeNode[] {
-  return buildTree(
-    tags.map((t) => ({
-      segments: t.name.split("/"),
-      tag: t,
-    })),
-  );
-}
-
-function tagsToFlatTree(tags: TagInfo[]): TreeNode[] {
-  return tags.map((t) => ({
-    name: t.name,
-    fullPath: t.name,
-    children: [],
-    tag: t,
-    isLeaf: true,
-  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -396,6 +182,12 @@ export function BranchTree({
   // Manage remotes dialog state
   const [showManageRemotes, setShowManageRemotes] = useState(false);
 
+  // 右键「设置上游 / 跟踪为上游」的选择弹窗（webview 内）；null = 关闭。
+  const [upstreamPicker, setUpstreamPicker] = useState<{
+    mode: "remote" | "local";
+    branch: BranchInfo;
+  } | null>(null);
+
   const handleContextMenu = useCallback(
     (e: React.MouseEvent, branch: BranchInfo) => {
       e.preventDefault();
@@ -519,20 +311,12 @@ export function BranchTree({
   const headBranch = localBranches.find((b) => b.isCurrent);
   const headCommit = commits.find((c) => c.refs.some((r) => r.type === "HEAD"));
 
-  const localTreeRaw = branchGroupByDirectory
-    ? branchesToTree(localBranches)
-    : branchesToFlatTree(localBranches);
   // Move the current branch (or folder containing it) to the top
-  const localTree = (() => {
-    const idx = localTreeRaw.findIndex((node) =>
-      node.isLeaf ? node.branch?.isCurrent : containsCurrentBranch(node),
-    );
-    if (idx > 0) {
-      const [current] = localTreeRaw.splice(idx, 1);
-      localTreeRaw.unshift(current);
-    }
-    return localTreeRaw;
-  })();
+  const localTree = moveCurrentToTop(
+    branchGroupByDirectory
+      ? branchesToTree(localBranches)
+      : branchesToFlatTree(localBranches),
+  );
   const remoteTree = branchGroupByDirectory
     ? branchesToTree(remoteBranches)
     : branchesToFlatTree(remoteBranches);
@@ -630,8 +414,17 @@ export function BranchTree({
           // unaffected.
         }}
       >
-        {/* Repo selector — vertical chips, fixed above the scrollable area. */}
-        <RepoSelector store="panel" />
+        {/* Repo selector — vertical chips, fixed above the scrollable area.
+            Its branch popover's "New Branch" hands off to the panel's own
+            CreateBranchDialog (start point selection + checkout/overwrite
+            toggles); the popover's branch context menu is the same
+            BranchContextMenu as the tree below. */}
+        <RepoSelector
+          store="panel"
+          onCreateBranch={(startPoint, defaultName) =>
+            setCreateBranchDialog({ startPoint, defaultName })
+          }
+        />
 
         <div
           style={{
@@ -898,10 +691,28 @@ export function BranchTree({
               y={contextMenu.y}
               branch={contextMenu.branch}
               currentBranch={currentBranch}
+              branches={branches}
+              repoPath={currentRepoPath}
               onClose={closeContextMenu}
+              onError={(message) =>
+                usePanelStore.getState().setPanelError(message)
+              }
+              onBranchDeleted={(name) => {
+                // Clear the branch filter if it pointed at the deleted branch,
+                // so the gitStateChanged refresh doesn't run getGraphData
+                // against a dead ref.
+                const state = usePanelStore.getState();
+                if (state.filter.branch === name) {
+                  state.setFilter({ branch: "" });
+                }
+              }}
               onCreateBranch={(startPoint, defaultName) => {
                 closeContextMenu();
                 setCreateBranchDialog({ startPoint, defaultName });
+              }}
+              onPickUpstream={(mode, target) => {
+                closeContextMenu();
+                setUpstreamPicker({ mode, branch: target });
               }}
             />,
             document.body,
@@ -1018,6 +829,35 @@ export function BranchTree({
         {/* Manage Remotes Dialog — portaled to document.body by the component */}
         {showManageRemotes && (
           <ManageRemotesDialog onClose={() => setShowManageRemotes(false)} />
+        )}
+
+        {/* Upstream picker — webview 内的选择弹窗，确认后直接带着完整的
+            「本地分支 + 远程跟踪分支」请求 host 设置上游。 */}
+        {upstreamPicker && (
+          <UpstreamPickerDialog
+            mode={upstreamPicker.mode}
+            branch={upstreamPicker.branch}
+            branches={usePanelStore.getState().branches}
+            repoPath={currentRepoPath}
+            onClose={() => setUpstreamPicker(null)}
+            onConfirm={async (picked) => {
+              const [branchName, remoteBranch] =
+                upstreamPicker.mode === "remote"
+                  ? [upstreamPicker.branch.name, picked]
+                  : [picked, upstreamPicker.branch.name];
+              try {
+                await bridge.request(
+                  "setBranchUpstream",
+                  { branchName, remoteBranch, repoPath: currentRepoPath },
+                  { timeout: 120_000 },
+                );
+                setUpstreamPicker(null);
+                return undefined;
+              } catch (err) {
+                return gitErrorMessage(err);
+              }
+            }}
+          />
         )}
       </div>
     </div>
@@ -1439,560 +1279,6 @@ function BranchItem({
 }
 
 // ---------------------------------------------------------------------------
-// copyRemoteUrl – shared by branch + directory context menus
-// ---------------------------------------------------------------------------
-
-async function copyRemoteUrl(remoteName: string): Promise<void> {
-  try {
-    const res = (await bridge.request("getRemoteUrl", {
-      remote: remoteName,
-    })) as { url?: string };
-    const url = res?.url;
-    if (url) {
-      await bridge.request("copyToClipboard", { text: url });
-      void bridge.request("showInfoNotification", {
-        message: t("Copied remote URL of {0}", remoteName),
-      });
-    } else {
-      usePanelStore.getState().setPanelError(t("No remote URL configured for {0}", remoteName));
-    }
-  } catch (err) {
-    usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-  }
-}
-
-// ---------------------------------------------------------------------------
-// BranchContextMenu – right-click context menu for branches
-// ---------------------------------------------------------------------------
-
-function BranchContextMenu({
-  x,
-  y,
-  branch,
-  currentBranch,
-  onClose,
-  onCreateBranch,
-}: {
-  x: number;
-  y: number;
-  branch: BranchInfo;
-  currentBranch: string;
-  onClose: () => void;
-  onCreateBranch: (startPoint: string, defaultName: string) => void;
-}) {
-  const menuRef = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState<{
-    top: number;
-    left: number;
-  } | null>(null);
-
-  // Adjust position after first render to keep menu within viewport
-  useEffect(() => {
-    const menu = menuRef.current;
-    if (!menu) return;
-
-    // Use requestAnimationFrame to ensure the menu is rendered and measurable
-    requestAnimationFrame(() => {
-      const rect = menu.getBoundingClientRect();
-      const viewportH = window.innerHeight;
-      const viewportW = window.innerWidth;
-
-      let top = y;
-      let left = x;
-
-      // If menu overflows bottom, show above cursor or clamp to bottom
-      if (top + rect.height > viewportH) {
-        // Try showing above the click point
-        const above = y - rect.height;
-        if (above >= 4) {
-          top = above;
-        } else {
-          top = Math.max(4, viewportH - rect.height - 4);
-        }
-      }
-      // If menu overflows right
-      if (left + rect.width > viewportW) {
-        left = Math.max(4, viewportW - rect.width - 4);
-      }
-
-      setPosition({ top, left });
-    });
-  }, [x, y]);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    const handleBlur = () => {
-      onClose();
-    };
-    const handleScroll = (e: Event) => {
-      // Only close if scroll happens outside the menu itself
-      if (
-        menuRef.current &&
-        e.target instanceof Node &&
-        !menuRef.current.contains(e.target)
-      ) {
-        onClose();
-      }
-    };
-    const handleContextMenu = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    // Use capture phase to intercept clicks before any other handler
-    document.addEventListener("mousedown", handleClickOutside, true);
-    document.addEventListener("contextmenu", handleContextMenu, true);
-    document.addEventListener("keydown", handleEscape);
-    window.addEventListener("blur", handleBlur);
-    document.addEventListener("scroll", handleScroll, true);
-    window.addEventListener("resize", handleBlur);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside, true);
-      document.removeEventListener("contextmenu", handleContextMenu, true);
-      document.removeEventListener("keydown", handleEscape);
-      window.removeEventListener("blur", handleBlur);
-      document.removeEventListener("scroll", handleScroll, true);
-      window.removeEventListener("resize", handleBlur);
-    };
-  }, [onClose]);
-
-  const isCurrent = branch.name === currentBranch;
-
-  const handleCheckout = async () => {
-    onClose();
-    try {
-      if (branch.isRemote) {
-        // For remote branches like "origin/dev", strip the remote prefix.
-        // If a local branch of that name already exists, just switch to it —
-        // creating it again fails with "a branch named 'dev' already exists".
-        // When the local branch tracks a *different* remote (e.g. local master
-        // tracks origin/master but the user clicked upstream/master), ask for
-        // a new local name and create it from the selected remote.
-        const slashIdx = branch.name.indexOf("/");
-        const remoteName = branch.name.substring(0, slashIdx);
-        const localName = branch.name.substring(slashIdx + 1);
-        const local = usePanelStore
-          .getState()
-          .branches.find((b) => !b.isRemote && b.name === localName);
-        if (local) {
-          const localRemote = local.upstream?.includes("/")
-            ? local.upstream.substring(0, local.upstream.indexOf("/"))
-            : undefined;
-          if (localRemote && localRemote !== remoteName) {
-            const defaultNewName = `${remoteName}-${localName}`;
-            const result = (await bridge.request("showInputBox", {
-              prompt: t(
-                "Local branch '{0}' tracks '{1}', not '{2}'. Enter a new local branch name to check out '{2}':",
-                localName,
-                local.upstream!,
-                branch.name,
-              ),
-              value: defaultNewName,
-              placeHolder: defaultNewName,
-            })) as { value: string | null };
-            const newBranchName = result.value?.trim();
-            if (!newBranchName) return;
-            if (newBranchName === localName) {
-              // User re-entered the existing local name — switch to it.
-              await bridgeWithProgress("checkoutBranch", {
-                branchName: localName,
-              });
-            } else {
-              await bridgeWithProgress("createBranch", {
-                newBranchName,
-                startPoint: branch.name,
-                checkout: true,
-              });
-            }
-          } else {
-            await bridgeWithProgress("checkoutBranch", { branchName: localName });
-          }
-        } else {
-          await bridgeWithProgress("createBranch", {
-            newBranchName: localName,
-            startPoint: branch.name,
-            checkout: true,
-          });
-        }
-      } else {
-        await bridgeWithProgress("checkoutBranch", { branchName: branch.name });
-      }
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleNewBranch = () => {
-    // For remote branches like "origin/stg", strip the remote prefix for the default name
-    const defaultName = branch.isRemote
-      ? branch.name.substring(branch.name.indexOf("/") + 1)
-      : branch.name;
-    onCreateBranch(branch.name, defaultName);
-  };
-
-  const handleDelete = async () => {
-    onClose();
-    const confirmed = await requestConfirm({
-      title: t("Delete Branch"),
-      message: t("Delete branch '{0}'?", branch.name),
-      confirmLabel: t("Delete"),
-    });
-    if (!confirmed) return;
-    try {
-      await bridgeWithProgress("deleteBranch", {
-        branchName: branch.name,
-        isRemote: branch.isRemote,
-        force: false,
-      });
-      // Clear the branch filter if it pointed at the deleted branch, so the
-      // gitStateChanged refresh doesn't run getGraphData against a dead ref.
-      const st = usePanelStore.getState();
-      if (st.filter.branch === branch.name) {
-        st.setFilter({ branch: "" });
-      }
-    } catch (err) {
-      // 远端分支删除失败（受保护分支、权限、网络等）没有「强制删除」这条
-      // 退路，直接把 git 的报错显示出来。
-      if (branch.isRemote) {
-        usePanelStore
-          .getState()
-          .setPanelError(err instanceof Error ? err.message : String(err));
-        return;
-      }
-      // If normal delete fails (unmerged), ask for force delete
-      const forceConfirmed = await requestConfirm({
-        title: t("Delete Branch"),
-        message: t("Branch '{0}' is not fully merged. Force delete?", branch.name),
-        confirmLabel: t("Force Delete"),
-      });
-      if (forceConfirmed) {
-        try {
-          await bridgeWithProgress("deleteBranch", {
-            branchName: branch.name,
-            isRemote: branch.isRemote,
-            force: true,
-          });
-          // Same cleanup as above for the force-delete success path.
-          const st = usePanelStore.getState();
-          if (st.filter.branch === branch.name) {
-            st.setFilter({ branch: "" });
-          }
-        } catch (err2) {
-          usePanelStore.getState().setPanelError(err2 instanceof Error ? err2.message : String(err2));
-        }
-      }
-    }
-  };
-
-  const handleRename = async () => {
-    onClose();
-    const result = (await bridge.request("showInputBox", {
-      prompt: t("Rename branch '{0}' to:", branch.name),
-      value: branch.name,
-    })) as { value: string | null };
-    if (
-      !result.value ||
-      !result.value.trim() ||
-      result.value.trim() === branch.name
-    )
-      return;
-    try {
-      await bridge.request("renameBranch", {
-        oldName: branch.name,
-        newName: result.value.trim(),
-      });
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handlePush = async () => {
-    onClose();
-    try {
-      // 直接打开 PushPanel（含 rebase/merge 入口、force push 菜单），
-      // 替代原本简化的 PushDialog。branch 可能不是当前分支，后端
-      // openPushPanel handler 会以此参数覆盖当前分支。
-      await bridge.request("openPushPanel", { branchName: branch.name });
-    } catch (err) {
-      usePanelStore
-        .getState()
-        .setPanelError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleCopyRemoteUrl = () => {
-    onClose();
-    const remoteName = branch.name.substring(0, branch.name.indexOf("/"));
-    void copyRemoteUrl(remoteName);
-  };
-
-  const handleUpdate = async () => {
-    onClose();
-    try {
-      await bridgeWithProgress("pullBranch", { branchName: branch.name });
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleMerge = async () => {
-    onClose();
-    const confirmed = await requestConfirm({
-      title: t("Merge"),
-      message: t("Merge '{0}' into '{1}'?", branch.name, currentBranch),
-      confirmLabel: t("Merge"),
-    });
-    if (!confirmed) return;
-    try {
-      await bridgeWithProgress("mergeBranch", { branchName: branch.name });
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleRebase = async () => {
-    onClose();
-    const confirmed = await requestConfirm({
-      title: t("Rebase"),
-      message: t("Rebase '{0}' onto '{1}'?", currentBranch, branch.name),
-      confirmLabel: t("Rebase"),
-    });
-    if (!confirmed) return;
-    try {
-      await bridgeWithProgress("rebaseBranch", { onto: branch.name });
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleCheckoutAndRebase = async () => {
-    onClose();
-    try {
-      await bridgeWithProgress("checkoutAndRebase", {
-        branchToCheckout: branch.name,
-        rebaseOnto: currentBranch,
-      });
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  /** Local branch: pick a remote-tracking branch (or pass one) and set upstream. */
-  const handleSetUpstream = async () => {
-    onClose();
-    try {
-      // 远端已配置但从未 fetch 时，host 会先补一次 fetch 再列远程分支，
-      // 网络慢时可能超过默认 10s 请求超时，故放宽到 2 分钟。
-      await bridgeWithProgress(
-        "setBranchUpstream",
-        { branchName: branch.name },
-        { timeout: 120_000 },
-      );
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleUnsetUpstream = async () => {
-    onClose();
-    if (branch.upstream) {
-      const confirmed = await requestConfirm({
-        title: t("Unset Upstream"),
-        message: t("Unset upstream for '{0}' (currently '{1}')?", branch.name, branch.upstream),
-        confirmLabel: t("Unset Upstream"),
-      });
-      if (!confirmed) return;
-    }
-    try {
-      await bridgeWithProgress("unsetBranchUpstream", {
-        branchName: branch.name,
-      });
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  /** Remote branch: host QuickPick of local branches, then set upstream. */
-  const handleTrackAsUpstream = async () => {
-    onClose();
-    try {
-      await bridgeWithProgress("setBranchUpstream", {
-        remoteBranch: branch.name,
-      });
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  /** Remote branch with a same-named local branch: set tracking directly. */
-  const handleTrackMatchingLocal = async (localName: string) => {
-    onClose();
-    try {
-      await bridgeWithProgress("setBranchUpstream", {
-        branchName: localName,
-        remoteBranch: branch.name,
-      });
-    } catch (err) {
-      usePanelStore.getState().setPanelError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const items: {
-    label: string;
-    action: () => void;
-    disabled?: boolean;
-    separator?: boolean;
-  }[] = [];
-
-  if (!isCurrent) {
-    items.push({ label: t("Checkout"), action: handleCheckout });
-  }
-  items.push({
-    label: t("New Branch from '{0}'...", branch.name),
-    action: handleNewBranch,
-  });
-  if (!isCurrent) {
-    items.push({
-      label: t("Checkout and Rebase onto '{0}'", currentBranch),
-      action: handleCheckoutAndRebase,
-    });
-  }
-
-  if (!isCurrent) {
-    items.push({ label: "", action: () => {}, separator: true });
-    items.push({
-      label: t("Rebase '{0}' onto '{1}'", currentBranch, branch.name),
-      action: handleRebase,
-    });
-    items.push({
-      label: t("Merge '{0}' into '{1}'", branch.name, currentBranch),
-      action: handleMerge,
-    });
-  }
-
-  if (!isCurrent) {
-    items.push({ label: "", action: () => {}, separator: true });
-    if (!branch.isRemote) {
-      items.push({ label: t("Rename..."), action: handleRename });
-    }
-    items.push({ label: t("Delete"), action: handleDelete });
-  }
-
-  if (!branch.isRemote) {
-    items.push({ label: "", action: () => {}, separator: true });
-    items.push({
-      label: branch.upstream
-        ? t("Change Upstream...")
-        : t("Set Upstream..."),
-      action: handleSetUpstream,
-    });
-    if (branch.upstream) {
-      items.push({
-        label: t("Unset Upstream"),
-        action: handleUnsetUpstream,
-      });
-    }
-    items.push({ label: "", action: () => {}, separator: true });
-    items.push({ label: t("Update"), action: handleUpdate });
-    items.push({ label: t("Push..."), action: handlePush });
-  }
-
-  if (branch.isRemote) {
-    const slashIdx = branch.name.indexOf("/");
-    const shortName =
-      slashIdx > 0 ? branch.name.substring(slashIdx + 1) : branch.name;
-    const matchingLocal = usePanelStore
-      .getState()
-      .branches.find((b) => !b.isRemote && b.name === shortName);
-
-    items.push({ label: "", action: () => {}, separator: true });
-    if (matchingLocal) {
-      items.push({
-        label: t("Track '{0}' to '{1}'", shortName, branch.name),
-        action: () => void handleTrackMatchingLocal(shortName),
-      });
-    }
-    items.push({
-      label: t("Track as Upstream for Local Branch..."),
-      action: handleTrackAsUpstream,
-    });
-    items.push({ label: "", action: () => {}, separator: true });
-    items.push({ label: t("Copy Remote URL"), action: handleCopyRemoteUrl });
-  }
-
-  if (items.length === 0) return null;
-
-  return (
-    <div
-      ref={menuRef}
-      style={{
-        position: "fixed",
-        top: position ? position.top : -9999,
-        left: position ? position.left : -9999,
-        zIndex: 9999,
-        background: "var(--vscode-menu-background, #1e1e1e)",
-        border: "1px solid var(--vscode-menu-border, #454545)",
-        borderRadius: 4,
-        padding: "4px 0",
-        minWidth: 160,
-        maxHeight: "calc(100vh - 8px)",
-        overflowY: "auto",
-        boxShadow: "0 4px 16px rgba(0,0,0,0.3)",
-        visibility: position ? "visible" : "hidden",
-      }}
-    >
-      {items.map((item, i) =>
-        item.separator ? (
-          <div
-            key={`sep-${i}`}
-            style={{
-              height: 1,
-              background: "var(--vscode-menu-separatorBackground, #454545)",
-              margin: "4px 0",
-            }}
-          />
-        ) : (
-          <div
-            key={item.label}
-            onClick={item.disabled ? undefined : item.action}
-            style={{
-              padding: "6px 16px",
-              cursor: item.disabled ? "default" : "pointer",
-              opacity: item.disabled ? 0.5 : 1,
-              color: "var(--vscode-menu-foreground, #ccc)",
-              fontSize: "13px",
-              whiteSpace: "nowrap",
-            }}
-            onMouseEnter={(e) => {
-              if (!item.disabled) {
-                (e.currentTarget as HTMLElement).style.background =
-                  "var(--vscode-list-hoverBackground, #2a2d2e)";
-                (e.currentTarget as HTMLElement).style.color =
-                  "var(--vscode-menu-selectionForeground, #fff)";
-              }
-            }}
-            onMouseLeave={(e) => {
-              (e.currentTarget as HTMLElement).style.background = "transparent";
-              (e.currentTarget as HTMLElement).style.color =
-                "var(--vscode-menu-foreground, #ccc)";
-            }}
-          >
-            {item.label}
-          </div>
-        ),
-      )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // RemoteDirContextMenu – right-click menu for remote directory nodes
 // ---------------------------------------------------------------------------
 
@@ -2065,7 +1351,9 @@ function RemoteDirContextMenu({
 
   const handleCopy = () => {
     onClose();
-    void copyRemoteUrl(remoteName);
+    void copyRemoteUrl(remoteName, (message) =>
+      usePanelStore.getState().setPanelError(message),
+    );
   };
 
   return (

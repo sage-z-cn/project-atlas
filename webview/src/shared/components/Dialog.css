@@ -106,6 +106,18 @@ body.vscode-high-contrast .dialog-input,
   );
 }
 
+/* 校验/执行失败提示：errorForeground 语言的小字号提示行，放在输入框与
+ * 操作区之间；git 文案可能很长，允许任意断行并限高滚动。 */
+.dialog-error {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--vscode-errorForeground, #f14c4c);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 88px;
+  overflow-y: auto;
+}
+
 /* "不再询问" 复选行（checkbox 本体样式见 Modal.css 的 .modal 规则）。 */
 .dialog-check-row {
   display: flex;

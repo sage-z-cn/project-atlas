@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { bridge } from "../shared/bridge";
 import { EmptyRepoState } from "../shared/components/EmptyRepoState";
 import { RepoSelector } from "../shared/components/RepoSelector";
+import { GlobalPromptDialog } from "../shared/components/GlobalPromptDialog";
+import { GlobalConfirmDialog } from "../shared/components/GlobalConfirmDialog";
 import { t } from "../shared/i18n";
 import { Tooltip } from "../shared/components/Tooltip";
 import "../shared/components/Tooltip.css";
@@ -699,6 +701,13 @@ export function CommitApp() {
       <PushRejectedModal />
       {/* 多仓库拉取/推送勾选弹窗：由 view/title 命令广播事件打开。 */}
       <SyncReposModal />
+      {/* 全局输入弹窗：repo chip 分支切换浮层里的「新建分支 / 询问新分支名」
+          经 requestPrompt() 弹出（webview 内，不走 host 原生输入框）。 */}
+      <GlobalPromptDialog />
+      {/* 全局确认弹窗：分支切换浮层的右键菜单（删除 / 合并 / 变基 / 取消
+          上游）经 requestConfirm() 弹出。面板自身的 GitConfirmDialog /
+          StageConfirmDialog 走 commit-store，与此互不相干。 */}
+      <GlobalConfirmDialog />
     </div>
   );
 }

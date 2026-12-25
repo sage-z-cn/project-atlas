@@ -23,6 +23,10 @@ interface PromptDialogProps {
   /** value 已 trim；组件保证非空才回调。 */
   onConfirm: (value: string) => void;
   onCancel: () => void;
+  /** 提交执行中：控件禁用，Escape / 遮罩 / 关闭按钮不生效。 */
+  busy?: boolean;
+  /** 校验/执行失败提示，显示在输入框下方；null 不渲染。 */
+  error?: string | null;
 }
 
 export function PromptDialog({
@@ -34,6 +38,8 @@ export function PromptDialog({
   cancelLabel,
   onConfirm,
   onCancel,
+  busy = false,
+  error,
 }: PromptDialogProps) {
   const [value, setValue] = useState(initialValue ?? "");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -41,7 +47,7 @@ export function PromptDialog({
 
   const trimmed = value.trim();
   const confirm = () => {
-    if (!trimmed) return;
+    if (!trimmed || busy) return;
     onConfirm(trimmed);
   };
 
@@ -52,7 +58,9 @@ export function PromptDialog({
 
   return (
     <ModalOverlay
-      onClose={onCancel}
+      onClose={() => {
+        if (!busy) onCancel();
+      }}
       ariaLabel={title}
       initialFocusRef={inputRef}
       cardClass="modal-sm"
@@ -63,6 +71,7 @@ export function PromptDialog({
           type="button"
           className="dialog-close"
           aria-label={cancelText}
+          disabled={busy}
           onClick={onCancel}
         >
           <IconClose />
@@ -78,6 +87,7 @@ export function PromptDialog({
         value={value}
         placeholder={placeholder}
         spellCheck={false}
+        disabled={busy}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
@@ -87,11 +97,18 @@ export function PromptDialog({
         }}
       />
 
+      {error && (
+        <div className="dialog-error" role="alert">
+          {error}
+        </div>
+      )}
+
       <div className="dialog-actions">
         <span className="dialog-spacer" />
         <button
           type="button"
           className="dialog-btn dialog-btn-secondary"
+          disabled={busy}
           onClick={onCancel}
         >
           {cancelText}
@@ -99,7 +116,7 @@ export function PromptDialog({
         <button
           type="button"
           className="dialog-btn dialog-btn-primary"
-          disabled={!trimmed}
+          disabled={!trimmed || busy}
           onClick={confirm}
         >
           {confirmLabel}

@@ -1,0 +1,378 @@
+/* ─── RepoBranchPopover（repo chip 分支切换浮层） ──────────────────────
+ * 自包含样式 + VSCode 主题变量：RepoSelector 同时渲染在日志面板与 commit
+ * 面板两个 webview 里，两个 bundle 加载的功能 CSS 不同，浮层不能依赖任何
+ * 一方的类名。行用 div 而非 button——两个 webview 都有全局 button 实心样式。
+ * fixed 定位，由 useClampedPosition 计算后写入 left / top。
+ *
+ * 列表部分的尺寸、颜色与缩进逐项对齐日志面板侧栏的分支树（BranchTree 的
+ * GroupSection / 目录节点 / BranchItem）：分组标题 500 字重 + 0.8 不透明度；
+ * 目录行左缩进 20 + 层级×12；分支行左缩进 36 + 层级×12；当前分支加粗并带
+ * 一层极淡的底色；上游提示与 ↗/↙ 计数的字号、颜色同源。侧栏那套写在
+ * panel.css / 行内样式里，这里按同样的取值复刻一份。
+ */
+.repo-branch-popover {
+  position: fixed;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #1e1e1e));
+  color: var(--app-fg);
+  border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, #454545));
+  border-radius: 5px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  font-size: var(--font-size);
+  font-family: var(--vscode-font-family, var(--font-family, sans-serif));
+  overflow: hidden;
+}
+
+/* ─── 标题行 ─────────────────────────────────────────────────────────── */
+.repo-branch-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px 5px;
+  flex-shrink: 0;
+}
+
+/* 小字号大写标题：与共享 .dialog-title 同一套视觉语言。 */
+.repo-branch-popover-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.repo-branch-popover-head svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+/* 目标仓库名：非当前仓库的 chip 也能切分支，必须让人看清操作对象。 */
+.repo-branch-popover-repo {
+  margin-left: auto;
+  min-width: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  opacity: 0.6;
+}
+
+/* ─── 筛选框 ───────────────────────────────────────────────────────────
+ * 外观同侧栏顶部的分支搜索框：细边框方角输入框 + 左侧放大镜，悬停 / 聚焦
+ * 时边框亮起 focusBorder；有内容时右侧出现清除按钮。 */
+.repo-branch-popover-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin: 3px 8px 6px;
+}
+
+.repo-branch-popover-search > svg {
+  position: absolute;
+  left: 7px;
+  width: 12px;
+  height: 12px;
+  display: block;
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.repo-branch-popover-search input {
+  width: 100%;
+  height: auto;
+  padding: 4px 24px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--vscode-input-foreground, #cccccc);
+  background: var(--vscode-input-background, #1e1e1e);
+  border: 1px solid var(--vscode-input-border, #3c3c3c);
+  border-radius: 3px;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.15s;
+}
+
+.repo-branch-popover-search:hover input,
+.repo-branch-popover-search input:focus {
+  border-color: var(--vscode-focusBorder, #3574f0);
+}
+
+.repo-branch-popover-search input::placeholder {
+  color: var(
+    --vscode-input-placeholderForeground,
+    var(--description-fg, #999999)
+  );
+}
+
+.repo-branch-popover-search-clear {
+  position: absolute;
+  right: 4px;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0.6;
+}
+
+.repo-branch-popover-search-clear:hover {
+  opacity: 1;
+}
+
+.repo-branch-popover-search-clear svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+/* ─── 列表 ───────────────────────────────────────────────────────────── */
+.repo-branch-popover-list {
+  /* 内容自适应高度；超出浮层 max-height 时收缩并滚动。不用 flex:1——
+     容器高度不定时 grow 没有意义，行为反而依赖浏览器实现。 */
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0 0 4px;
+  scrollbar-width: thin;
+}
+
+/* 请求进行中：列表只读半透明，避免重复触发。 */
+.repo-branch-popover.busy .repo-branch-popover-list {
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+.repo-branch-popover-list svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  flex-shrink: 0;
+}
+
+/* ─── 分组标题（Local / Remote） ───────────────────────────────────────
+ * 对齐侧栏 GroupSection：折叠箭头 + 标题，500 字重、0.8 不透明度。 */
+.repo-branch-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  font-weight: 500;
+  opacity: 0.8;
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+}
+
+/* ─── 目录节点（按目录分组时的分支目录 / 远程仓库名） ──────────────────
+ * 对齐侧栏 TreeNodeView 的目录节点：折叠箭头 + 文件夹图标 + 名称，0.8 不
+ * 透明度。左缩进 20 + 层级×12 由行内样式给出。 */
+.repo-branch-dir {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px;
+  opacity: 0.8;
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+}
+
+.repo-branch-dir-name {
+  margin-left: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 标题 / 目录行：鼠标悬停给一层行高亮（侧栏里它们不悬停变色，浮层里靠
+   这层提示「可以点」）；键盘高亮走侧栏的选中态配色。 */
+.repo-branch-group:hover,
+.repo-branch-dir:hover {
+  opacity: 1;
+  background: var(--hover-bg, var(--vscode-list-hoverBackground, #2a2d2e));
+}
+
+.repo-branch-group.active,
+.repo-branch-dir.active {
+  opacity: 1;
+  background: var(--selected-bg, var(--vscode-list-activeSelectionBackground, #04395e));
+  color: var(--selected-fg, var(--vscode-list-activeSelectionForeground, #ffffff));
+}
+
+/* ─── 分支行 ───────────────────────────────────────────────────────────
+ * 对齐侧栏 BranchItem（.selectable-row）：图标 + 名称 + 上游提示 + 领先
+ * 落后计数，间距 4。左缩进 36 + 层级×12 由行内样式给出。 */
+.repo-branch-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+}
+
+.repo-branch-row:hover {
+  background: var(--hover-bg, var(--vscode-list-hoverBackground, #2a2d2e));
+}
+
+/* 当前分支：加粗 + 一层极淡的底色，悬停时保持（侧栏的行内背景不会被
+   :hover 覆盖，这里用相同的取值盖回去）。 */
+.repo-branch-row.current {
+  font-weight: 600;
+  background: var(--list-hoverBackground, rgba(0, 0, 0, 0.04));
+}
+
+.repo-branch-row.current:hover {
+  background: var(--list-hoverBackground, rgba(0, 0, 0, 0.04));
+}
+
+/* 键盘高亮：侧栏的选中态配色，优先级高于悬停与当前分支底色。 */
+.repo-branch-row.active,
+.repo-branch-row.active:hover,
+.repo-branch-row.current.active,
+.repo-branch-row.current.active:hover {
+  background: var(--selected-bg, var(--vscode-list-activeSelectionBackground, #04395e));
+  color: var(--selected-fg, var(--vscode-list-activeSelectionForeground, #ffffff));
+}
+
+.repo-branch-row-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+.repo-branch-row-name {
+  flex: 1;
+  /* 名称再窄也保留几个字符，不会被上游提示挤没（同侧栏）。 */
+  min-width: 3ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 上游提示：只在行悬停 / 键盘高亮时出现，跟在名称之后。颜色不随选中态
+   反转——描述色在选中背景上依然可读，也更能暗示这是辅助信息。 */
+.repo-branch-upstream {
+  display: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.9em;
+  font-weight: 400;
+  color: var(--description-fg, #999999);
+}
+
+.repo-branch-row:hover .repo-branch-upstream,
+.repo-branch-row.active .repo-branch-upstream {
+  display: block;
+}
+
+.repo-branch-upstream.is-unset {
+  font-style: italic;
+}
+
+.repo-branch-upstream-arrow {
+  margin-right: 2px;
+  opacity: 0.7;
+}
+
+/* 领先 / 落后计数：↙ 落后用链接色，↗ 领先用 git 新增色（同侧栏）。 */
+.repo-branch-row-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+  flex-shrink: 0;
+  font-size: 0.85em;
+}
+
+.repo-branch-row-badges .behind {
+  color: var(--vscode-textLink-foreground, #3574f0);
+}
+
+.repo-branch-row-badges .ahead {
+  color: var(--vscode-gitDecoration-addedForeground, #499c54);
+}
+
+/* 「新建分支…」位于列表最前（Local 分组之上），不缩进——它与分组标题同
+   级，不是某个分组里的分支。底部用内阴影画分隔线与下方分组隔开：不占
+   布局高度，键盘高亮下标才能与行下标一一对应。 */
+.repo-branch-row.create {
+  margin-bottom: 2px;
+  box-shadow: inset 0 -1px 0
+    var(--vscode-menu-separatorBackground, var(--vscode-widget-border, #454545));
+}
+
+.repo-branch-row.create .repo-branch-row-icon svg {
+  opacity: 0.7;
+}
+
+/* ─── 提示 / 报错 ────────────────────────────────────────────────────── */
+/* 分组内的空态：缩进对齐目录行（20px），描述色（同侧栏 EmptyHint）。 */
+.repo-branch-hint {
+  padding: 4px 8px 4px 20px;
+  color: var(--description-fg, #999999);
+  overflow-wrap: anywhere;
+}
+
+.repo-branch-popover-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 20px;
+  color: var(--description-fg, #999999);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.repo-branch-popover-hint svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.repo-branch-popover-hint.error {
+  color: var(--vscode-errorForeground, #f14c4c);
+}
+
+/* 执行失败的 git 报错：贴在浮层底部，列表与筛选条件原样保留。 */
+.repo-branch-popover-error {
+  flex-shrink: 0;
+  max-height: 96px;
+  overflow-y: auto;
+  padding: 6px 12px;
+  border-top: 1px solid
+    var(--vscode-menu-separatorBackground, var(--vscode-widget-border, #454545));
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--vscode-errorForeground, #f14c4c);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.repo-branch-popover-spin {
+  animation: repo-branch-popover-spin 0.9s linear infinite;
+}
+
+@keyframes repo-branch-popover-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Reduced motion: 放慢而不是移除——加载中/执行中只有这一个指示。 */
+@media (prefers-reduced-motion: reduce) {
+  .repo-branch-popover-spin {
+    animation-duration: 2.4s;
+  }
+}

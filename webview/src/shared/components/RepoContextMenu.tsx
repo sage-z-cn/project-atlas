@@ -7,6 +7,7 @@ import CopyIcon from "~icons/codicon/copy";
 import FolderIcon from "~icons/codicon/folder";
 import FolderOpenedIcon from "~icons/codicon/folder-opened";
 import TerminalIcon from "~icons/codicon/terminal";
+import BranchIcon from "~icons/codicon/git-branch";
 
 interface RepoContextMenuProps {
   x: number;
@@ -23,6 +24,8 @@ interface RepoContextMenuProps {
    * Left/Right or Up/Down accordingly. Defaults to "horizontal".
    */
   orientation?: "horizontal" | "vertical";
+  /** 提供时在菜单顶部加入「切换分支…」：打开该仓库的分支切换浮层。 */
+  onSwitchBranch?: () => void;
 }
 
 /**
@@ -40,6 +43,7 @@ export function RepoContextMenu({
   onClose,
   onReorder,
   orientation = "horizontal",
+  onSwitchBranch,
 }: RepoContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{
@@ -203,6 +207,16 @@ export function RepoContextMenu({
     icon?: React.ReactNode;
     disabled?: boolean;
   }[] = [
+    ...(onSwitchBranch
+      ? [
+          {
+            label: t("Switch Branch..."),
+            action: onSwitchBranch,
+            icon: <BranchIcon />,
+          },
+          { label: "", action: () => {}, separator: true },
+        ]
+      : []),
     { label: t("Copy Path"), action: handleCopyPath, icon: <CopyIcon /> },
     { label: t("Copy Repo Name"), action: handleCopyName, icon: <CopyIcon /> },
     { label: "", action: () => {}, separator: true },

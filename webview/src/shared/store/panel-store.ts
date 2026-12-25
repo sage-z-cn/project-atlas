@@ -2,6 +2,10 @@ import { create } from "zustand";
 import { bridge } from "../bridge";
 import type { SelectionMode } from "../hooks/useModifierClickSelection";
 import { applyRepoOrder } from "../utils/repoOrder";
+import {
+  BRANCH_GROUP_BY_DIRECTORY_KEY,
+  loadBranchGroupByDirectory,
+} from "../utils/branchTree";
 import type {
   BranchInfo,
   Commit,
@@ -407,13 +411,7 @@ export const usePanelStore = create<PanelStore>((set, get) => ({
   rangeNewest: null,
   selectedBranches: [],
   lastSelectedBranch: null,
-  branchGroupByDirectory: (() => {
-    try {
-      return localStorage.getItem("branchGroupByDirectory") === "true";
-    } catch {
-      return false;
-    }
-  })(),
+  branchGroupByDirectory: loadBranchGroupByDirectory(),
   showTags: (() => {
     try {
       const v = localStorage.getItem("showTags");
@@ -1068,7 +1066,7 @@ export const usePanelStore = create<PanelStore>((set, get) => ({
     set((state) => {
       const next = !state.branchGroupByDirectory;
       try {
-        localStorage.setItem("branchGroupByDirectory", String(next));
+        localStorage.setItem(BRANCH_GROUP_BY_DIRECTORY_KEY, String(next));
       } catch {
         // ignore
       }

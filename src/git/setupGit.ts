@@ -2,7 +2,6 @@ import * as vscode from "vscode";
 import { MessageRouter } from "../messages/messageRouter";
 import { GitService } from "./gitService";
 import { RepoRegistry } from "./repoRegistry";
-import { normalizePath } from "./repoPaths";
 import { ReactViewProvider } from "../webview/reactViewProvider";
 import {
   GIT_ATLAS_SCHEME,
@@ -21,7 +20,7 @@ import { registerAiCommands } from "../commands/aiCommands";
 import { setupBuiltinGitBridge } from "./builtinGitBridge";
 import { registerCommitViewBadge } from "./commitViewBadge";
 import { BlameHoverProvider } from "./blameHoverProvider";
-import type { GitHandlerContext } from "../commands/gitContext";
+import type { BranchSwitcherHost, GitHandlerContext } from "../commands/gitContext";
 
 /**
  * Git Atlas 模块化装配入口。
@@ -66,6 +65,16 @@ export async function setupGit(context: vscode.ExtensionContext): Promise<void> 
   // focusCommit broadcast has no listener yet). The webview drains it via the
   // consumePendingFocus request on initRepo.
   const pendingFocus: { hash: string | null } = { hash: null };
+
+  // 同类的单槽兜底，服务状态栏点击的「打开分支切换浮层」：目标面板
+  // （提交面板，禁用时回落到日志面板）首次挂载可能错过 showBranchSwitcher
+  // 广播，webview 挂载后经 consumePendingBranchSwitcher 取回。带过期时间，
+  // 面板此后很久才打开时不会莫名其妙弹出浮层。
+  const pendingBranchSwitcher: GitHandlerContext["pendingBranchSwitcher"] = {
+    host: null,
+    repoPath: null,
+    expiresAt: 0,
+  };
 
   // RepoRegistry 内部为每个 repo 创建 GitService + GitWatcher，
   // setupGit 不再手动遍历创建 service / watcher。
@@ -152,6 +161,7 @@ export async function setupGit(context: vscode.ExtensionContext): Promise<void> 
     rollbackPanel,
     workspaceRoot,
     pendingFocus,
+    pendingBranchSwitcher,
   };
 
   // g. 注册 handler（MessageRouter）和 command（VSCode commands）
@@ -310,83 +320,62 @@ export async function setupGit(context: vscode.ExtensionContext): Promise<void> 
 
   registerAiCommands(ctx);
 
-  // h. 临时调试命令（不进 package.json contributes，仅内部 registerCommand
-  //    用于阶段 A 手测后端联动）
-  context.subscriptions.push(
-    vscode.commands.registerCommand(
-      "git-atlas._debugSwitchRepo",
-      async () => {
-        await registry.whenReady;
-        const repos = registry.getRepoInfos();
-        if (repos.length === 0) {
-          void vscode.window.showWarningMessage("No repos found");
-          return;
-        }
-        const pick = await vscode.window.showQuickPick(
-          repos.map((r) => ({
-            label: r.name,
-            description: r.path,
-            picked: r.path === registry.getCurrentRepoPath(),
-          })),
-          { placeHolder: "Switch current repo" },
-        );
-        if (pick?.description) {
-          await registry.setCurrent(pick.description);
-        }
-      },
-    ),
-  );
-
-  // i. 状态栏项
+  // h. 状态栏项
   //
   //    对齐 VSCode 原生 git 状态栏：显示分支名 / ahead↑（未推送 commit）/
   //    behind↓（落后 commit）/ 工作树改动数 ●N。多 repo 工作区时前缀显示
-  //    当前 repo 名。点击弹出 VSCode 原生 `git.checkout` quick pick，并尽
-  //    可能精确作用于当前 repo（通过 vscode.git 导出 API 的 Repository）。
+  //    当前 repo 名。点击在 webview 内打开分支切换浮层（提交面板；提交面板
+  //    禁用时回落到日志面板），不使用 VSCode 原生的 git.checkout。
   context.subscriptions.push(
-    registerGitStatusBar(registry),
+    registerGitStatusBar(ctx),
   );
 
-  // j. Commit 视图活动栏徽标（activity bar 上的更改数量 badge）
+  // i. Commit 视图活动栏徽标（activity bar 上的更改数量 badge）
   //    受 gitAtlas.commitBadgeMode 控制：total / current / off
   context.subscriptions.push(registerCommitViewBadge(registry));
 }
 
-// ─── vscode.git 导出 API 最小类型（避免引入 @types/vscode-git） ──────────
-type VscodeGitApi = {
-  repositories: { rootUri: vscode.Uri }[];
-};
-type VscodeGitExports = { getAPI(version: 1): VscodeGitApi };
+/** 分支切换浮层的承载面板标识，与 webview 侧 RepoSelector 的 host 约定一致。 */
+const BRANCH_SWITCHER_HOSTS: readonly {
+  host: BranchSwitcherHost;
+  viewId: string;
+  configKey: string;
+}[] = [
+  { host: "commit", viewId: "git-atlas.commitPanel", configKey: "enableCommitPanel" },
+  { host: "log", viewId: "git-atlas.gitLog", configKey: "enableGitLogPanel" },
+];
 
 /**
- * Resolve the `vscode.git` built-in extension's API, activating it if needed.
- * Returns undefined when the extension is unavailable (e.g. user disabled it).
+ * Pick the webview view that hosts the branch switcher: the commit panel when
+ * enabled, otherwise the log panel. Both panels can be disabled by config, in
+ * which case there is no webview to show the switcher in and nothing hosts it.
  */
-async function getVscodeGitApi(): Promise<VscodeGitApi | undefined> {
-  try {
-    const gitExt =
-      vscode.extensions.getExtension<VscodeGitExports>("vscode.git");
-    if (!gitExt) return undefined;
-    if (!gitExt.isActive) await gitExt.activate();
-    return gitExt.exports.getAPI(1);
-  } catch {
-    return undefined;
+function pickBranchSwitcherHost(): (typeof BRANCH_SWITCHER_HOSTS)[number] | null {
+  const config = vscode.workspace.getConfiguration("gitAtlas");
+  for (const entry of BRANCH_SWITCHER_HOSTS) {
+    if (config.get<boolean>(entry.configKey, true)) {
+      return entry;
+    }
   }
+  return null;
 }
+
+/** How long a status-bar click stays claimable by a webview that mounts late. */
+const PENDING_BRANCH_SWITCHER_TTL_MS = 10_000;
 
 /**
  * Build and register the Git Atlas status bar item.
  *
  * Display mirrors VSCode's built-in git status bar (branch + ahead/behind +
  * working-tree changes) aggregated into one item, prefixed with the repo name
- * when the workspace has multiple repos. Clicking triggers the native
- * `git.checkout` quick pick, scoped to the current repo via vscode.git's API
- * (the extension's `getOpenRepository` accepts an ApiRepository / Uri and
- * resolves the owning repository).
+ * when the workspace has multiple repos. Clicking opens the webview-internal
+ * branch switcher (RepoBranchPopover in the RepoSelector) for the current
+ * repo — never VSCode's native `git.checkout` quick pick.
  */
 function registerGitStatusBar(
-  registry: RepoRegistry,
+  ctx: GitHandlerContext,
 ): vscode.Disposable {
+  const { registry, messageRouter } = ctx;
   const statusBarItem = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Left,
     100,
@@ -515,12 +504,14 @@ function registerGitStatusBar(
       tipLines.push(
         vscode.l10n.t("{0} working-tree change(s)", String(dirty)),
       );
-      tipLines.push("");
-      tipLines.push(vscode.l10n.t("Click to checkout a branch/tag"));
+      if (pickBranchSwitcherHost()) {
+        tipLines.push("");
+        tipLines.push(vscode.l10n.t("Click to switch branch"));
+      }
       statusBarItem.tooltip = tipLines.join("\n");
 
-      // Click handler is resolved at click time (repo may have switched), so a
-      // fixed command string is enough.
+      // Click handler is resolved at click time (repo / host may have
+      // switched), so a fixed command string is enough.
       statusBarItem.command = "git-atlas._statusBarCheckout";
     } finally {
       refreshing = false;
@@ -532,41 +523,33 @@ function registerGitStatusBar(
   }
 
   /**
-   * Status-bar click: open VSCode's native `git.checkout` quick pick, scoped to
-   * the current repo. Tries, in order: (1) the matching Repository from
-   * vscode.git's API — `git.checkout`'s repository resolver unpacks ApiRepository
-   * via rootUri; (2) fall back to a Uri argument (longest-prefix match); (3) a
-   * bare `git.checkout` that lets VSCode prompt for the repository.
+   * Status-bar click: open the webview-internal branch switcher for the
+   * current repo. The request is stashed BEFORE focusing the view: a webview
+   * that is not mounted yet (first open) misses the broadcast and drains the
+   * stash via consumePendingBranchSwitcher once it mounts. The stash carries
+   * an expiry so a view opened much later does not pop the switcher.
    */
   async function onStatusBarClick(): Promise<void> {
     // whenReady: provider 提前后状态栏随激活早期出现，首次扫描完成前点击
     // 也要解析到正确 repo（getCurrentRepoPath 依赖 init 恢复的当前仓库）。
     await registry.whenReady;
     const repoPath = registry.getCurrentRepoPath();
+    const target = pickBranchSwitcherHost();
+    if (!repoPath || !target) return;
+    ctx.pendingBranchSwitcher.host = target.host;
+    ctx.pendingBranchSwitcher.repoPath = repoPath;
+    ctx.pendingBranchSwitcher.expiresAt =
+      Date.now() + PENDING_BRANCH_SWITCHER_TTL_MS;
     try {
-      const api = await getVscodeGitApi();
-      let target: unknown;
-      if (api && repoPath) {
-        target = api.repositories.find(
-          (r) => normalizePath(r.rootUri.fsPath) === repoPath,
-        );
-      }
-      if (!target && repoPath) {
-        target = vscode.Uri.file(repoPath);
-      }
-      if (target !== undefined) {
-        await vscode.commands.executeCommand("git.checkout", target);
-      } else {
-        await vscode.commands.executeCommand("git.checkout");
-      }
+      await vscode.commands.executeCommand(`${target.viewId}.focus`);
     } catch {
-      // git extension unavailable or checkout failed — degrade to bare command.
-      try {
-        await vscode.commands.executeCommand("git.checkout");
-      } catch {
-        // truly unavailable; nothing more to do
-      }
+      // 视图不可聚焦（被布局隐藏等）：广播仍然发出，已挂载的面板照常响应。
     }
+    // 面向所有 webview 广播；只有 host 匹配的那个面板会响应。
+    messageRouter.broadcastEvent("showBranchSwitcher", {
+      host: target.host,
+      repoPath,
+    });
   }
 
   statusBarItem.text = "$(git-branch) Git Atlas";

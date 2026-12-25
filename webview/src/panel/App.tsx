@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import "allotment/dist/style.css";
 import { EmptyRepoState } from "../shared/components/EmptyRepoState";
 import { GlobalConfirmDialog } from "../shared/components/GlobalConfirmDialog";
+import { GlobalPromptDialog } from "../shared/components/GlobalPromptDialog";
 import { Tooltip } from "../shared/components/Tooltip";
 import "../shared/components/Tooltip.css";
 import { usePreventSelect } from "../shared/hooks/usePreventSelect";
@@ -594,6 +595,8 @@ export function PanelApp() {
       </div>
       {/* Webview-internal confirm dialog (delete branch / tag, reset, …). */}
       <GlobalConfirmDialog />
+      {/* Webview-internal input dialog (rename branch, name a remote checkout, …). */}
+      <GlobalPromptDialog />
     </div>
   );
 }

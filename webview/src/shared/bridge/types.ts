@@ -118,6 +118,9 @@ export type CommandType =
   | "executePush"
   | "openPushPanel"
   | "getRemoteBranches"
+  // 取回 host 暂存的「打开分支切换浮层」请求（状态栏点击时目标面板尚未
+  // 挂载），返回 { repoPath }；非目标面板 / 无待取 / 已过期时 repoPath 为 null。
+  | "consumePendingBranchSwitcher"
   | "getRemoteUrl"
   | "getRemotes"
   | "createTag"

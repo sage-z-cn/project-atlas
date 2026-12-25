@@ -16,6 +16,8 @@ import IconListFlat from "~icons/codicon/list-flat";
 import IconSettings from "~icons/codicon/settings";
 import IconGlobe from "~icons/codicon/globe";
 import IconRefresh from "~icons/codicon/refresh";
+import { requestPrompt } from "../../shared/store/prompt-store";
+import { gitErrorMessage } from "../../shared/utils/branchCheckout";
 import { usePanelStore } from "../../shared/store/panel-store";
 
 export function BranchSidebar({
@@ -49,9 +51,9 @@ export function BranchSidebar({
     }
   }, [onNewBranch]);
 
-  // Fallback mirrors CommitContextMenu.handleNewTag: host-side input box,
-  // tagging the current HEAD commit.
-  const handleNewTag = useCallback(async () => {
+  // 与 CommitContextMenu.handleNewTag 同一套：没有传入对话框回调时，用
+  // webview 内的 PromptDialog 要一个标签名，在当前 HEAD 上打轻量标签。
+  const handleNewTag = useCallback(() => {
     if (onNewTag) {
       onNewTag();
       return;
@@ -65,35 +67,19 @@ export function BranchSidebar({
         .setPanelError(t("No commit found to tag. Clear filters and retry."));
       return;
     }
-    let result: { value: string | null };
-    try {
-      // Native input box waits for user input; the default 10s bridge timeout
-      // would silently drop it. Allow up to 10 minutes.
-      result = (await bridge.request(
-        "showInputBox",
-        {
-          prompt: t("Create tag at {0}:", headHash.slice(0, 8)),
-          placeHolder: "tag-name",
-        },
-        { timeout: 600_000 },
-      )) as { value: string | null };
-    } catch (err) {
-      usePanelStore
-        .getState()
-        .setPanelError(err instanceof Error ? err.message : String(err));
-      return;
-    }
-    if (!result.value || !result.value.trim()) return;
-    try {
-      await bridge.request("createTag", {
-        tagName: result.value.trim(),
-        hash: headHash,
-      });
-    } catch (err) {
-      usePanelStore
-        .getState()
-        .setPanelError(err instanceof Error ? err.message : String(err));
-    }
+    void requestPrompt({
+      title: t("Create Tag"),
+      label: t("Create tag at {0}:", headHash.slice(0, 8)),
+      placeholder: "tag-name",
+      confirmLabel: t("Create"),
+      onSubmit: async (tagName) => {
+        try {
+          await bridge.request("createTag", { tagName, hash: headHash });
+        } catch (err) {
+          return gitErrorMessage(err);
+        }
+      },
+    });
   }, [onNewTag]);
 
   const handleManageRemotes = useCallback(() => {

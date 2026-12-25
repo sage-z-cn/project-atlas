@@ -62,6 +62,26 @@ export function registerRepoHandlers(ctx: GitHandlerContext): void {
     return { ok: true, repoPath: registry.getCurrentRepoPath() };
   });
 
+  // 取回状态栏点击暂存的「打开分支切换浮层」请求：只有 host 匹配且未过期的
+  // 那个面板能取到（取走即清空）；其余面板、重复取、过期都拿到 null。
+  messageRouter.handle("consumePendingBranchSwitcher", async (params) => {
+    const host = params?.host as string | undefined;
+    const pending = ctx.pendingBranchSwitcher;
+    if (
+      !host ||
+      pending.host !== host ||
+      !pending.repoPath ||
+      pending.expiresAt < Date.now()
+    ) {
+      return { repoPath: null };
+    }
+    const repoPath = pending.repoPath;
+    ctx.pendingBranchSwitcher.host = null;
+    ctx.pendingBranchSwitcher.repoPath = null;
+    ctx.pendingBranchSwitcher.expiresAt = 0;
+    return { repoPath };
+  });
+
   // ── Per-repo status badges (RepoSelector ↑/↓/● counts) ───────────────
   // Fetches the ahead/behind/dirty counts for the requested repos so the chip
   // strip can render badges. Each repo is independently try/caught so a single

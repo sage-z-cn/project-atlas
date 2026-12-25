@@ -143,6 +143,19 @@ postMessage({ type: "request", id, command: "getRecentProjects", params: {} });
 // Command ID becomes: <namespace>.commandName  (project-atlas.* | task-atlas.* | todo-atlas.* | git-atlas.*)
 ```
 
+### Dialogs in git webviews (webview-internal only)
+Git panels never open native VS Code input/selection UI — no host `showQuickPick` / `showInputBox`, no `git.checkout`. Every prompt, picker and confirm is a webview dialog:
+```typescript
+const name = await requestPrompt({ title, confirmLabel, onSubmit }); // shared PromptDialog (null = cancel)
+const ok = await requestConfirm({ title, message, confirmLabel });   // shared ConfirmDialog
+```
+- Both resolve through stores (`shared/store/prompt-store.ts`, `confirm-store.ts`); `<GlobalPromptDialog />` / `<GlobalConfirmDialog />` are mounted in the panel App and the commit App.
+- Branch checkout decision lives in `shared/utils/branchCheckout.ts` (used by the branch tree and the repo-chip switcher `RepoBranchPopover`); upstream selection is the shared `UpstreamPickerDialog`.
+- The branch right-click menu is one component for both hosts — `shared/components/BranchContextMenu.tsx`. The sidebar passes its store data and the panel error banner as props; the popover passes its own branch list, `repoPath`, its error bar and a reload callback (`onChanged`), and registers the menu element via `rootRef` so clicks inside it do not dismiss the popover. Add a menu item there, never in a host.
+- The repo-chip switcher's list is the sidebar branch tree in popover form: it reuses the sidebar's tree builder (`shared/utils/branchTree.ts`) and stroke icons (`shared/components/BranchIcons.tsx`), and follows the same "group by directory" preference (`loadBranchGroupByDirectory`). Change the list's look in one place — BranchTree — and mirror it in `RepoBranchPopover.css`.
+- A host-side entry point that needs a webview dialog focuses the view and broadcasts an event; if the view may not be mounted yet, stash the request on the host and let the webview drain it on mount (`showBranchSwitcher` + `consumePendingBranchSwitcher`, same shape as `focusCommit` + `consumePendingFocus`).
+- Toast notifications (`showInfoNotification`) and host fallback confirms are the remaining native surfaces.
+
 ## Common Pitfalls
 
 - **Localization: NLS vs L10n — different systems, do not mix.**

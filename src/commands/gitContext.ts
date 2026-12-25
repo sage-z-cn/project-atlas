@@ -9,6 +9,12 @@ import type { PushPanel } from "../webview/pushPanel";
 import type { RollbackPanel } from "../webview/rollbackPanel";
 
 /**
+ * 承载分支切换浮层的 webview 面板：提交面板（"commit"）或日志面板
+ * （"log"，提交面板被禁用时的回落）。与 RepoSelector 的 host 约定一致。
+ */
+export type BranchSwitcherHost = "commit" | "log";
+
+/**
  * Sentinel returned by handlers when no GitService is available for the
  * active workspace. Mirrors the reference project's NOT_GIT_REPO constant
  * so the webview-side contract remains unchanged.
@@ -62,6 +68,18 @@ export interface GitHandlerContext {
    * this on initRepo. `{ hash: null }` when empty.
    */
   pendingFocus: { hash: string | null };
+  /**
+   * Single-slot stash for an "open the branch switcher" request issued while
+   * the target webview may not be mounted yet (status-bar click). The webview
+   * drains it via the consumePendingBranchSwitcher request when it mounts;
+   * expired entries are dropped instead of answered.
+   */
+  pendingBranchSwitcher: {
+    host: BranchSwitcherHost | null;
+    repoPath: string | null;
+    /** Unix ms; entries older than this are treated as already consumed. */
+    expiresAt: number;
+  };
 }
 
 /**

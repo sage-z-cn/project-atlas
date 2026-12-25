@@ -1,23 +1,15 @@
 import * as vscode from "vscode";
 import type { GitHandlerContext } from "../gitContext";
-import type { GitService } from "../../git/gitService";
 import { requireGit, withProgress } from "../gitContext";
 
 /**
- * Flatten every configured remote's tracking branches into "remote/branch".
- * Empty when the remotes have never been fetched (no refs/remotes entries).
- */
-async function listRemoteBranches(gitService: GitService): Promise<string[]> {
-  const groups = await gitService.getRemoteBranches();
-  return groups.flatMap((g) => g.branches.map((b) => `${g.remote}/${b}`));
-}
-
-/**
- * Branch operation handlers (checkout / create / delete / rename / compare).
+ * Branch operation handlers (checkout / create / delete / rename / upstream).
  *
- * Extracted from reference project extension.ts. Mutation handlers broadcast
- * gitStateChanged after the operation completes. Long-running operations keep
- * their withProgress wrapper so the webview can show a progress indicator.
+ * Mutation handlers broadcast gitStateChanged after the operation completes.
+ * Long-running operations keep their withProgress wrapper so the webview can
+ * show a progress indicator. Handlers run no native VSCode UI: anything that
+ * needs the user's input (picking an upstream, naming a branch) is a webview
+ * dialog, and the request arrives here fully specified.
  */
 export function registerBranchHandlers(ctx: GitHandlerContext): void {
   const { messageRouter } = ctx;
@@ -78,109 +70,27 @@ export function registerBranchHandlers(ctx: GitHandlerContext): void {
   );
 
   /**
-   * Set upstream tracking. Incomplete pairs open a QuickPick on the host:
-   * - only branchName → pick a remote-tracking branch
-   * - only remoteBranch → pick a local branch
-   * - both → apply directly
+   * Set upstream tracking. Both halves must be supplied by the webview — the
+   * local branch and the remote-tracking branch (e.g. `origin/main`); the
+   * picking happens in the webview's own dialog, so there is no QuickPick
+   * here and an incomplete pair is simply rejected.
    */
   messageRouter.handle(
     "setBranchUpstream",
     requireGit(ctx, async (gitService, params) => {
-      let branchName = params.branchName as string | undefined;
-      let remoteBranch = params.remoteBranch as string | undefined;
-
-      if (!branchName && !remoteBranch) {
+      const branchName = params.branchName as string | undefined;
+      const remoteBranch = params.remoteBranch as string | undefined;
+      if (!branchName || !remoteBranch) {
         return {
           success: false,
-          error: vscode.l10n.t("Branch name is required"),
+          error: vscode.l10n.t("Branch name and remote branch are required"),
         };
       }
-
-      if (branchName && !remoteBranch) {
-        let all = await listRemoteBranches(gitService);
-        if (all.length === 0) {
-          // 配了 remote 不等于有远程跟踪分支：`git branch --set-upstream-to`
-          // 要求 refs/remotes/<remote>/<branch> 真实存在，而新建/刚加的
-          // remote 在 fetch 之前一个都没有。此时先补一次 fetch 再重新枚举，
-          // 而不是直接报「没有可用的远程分支」（那会让用户以为 remote 没配上）。
-          // fetch 失败（网络/鉴权）向上抛，让界面显示真实原因。
-          await withProgress(ctx, async () => {
-            const remotes = await gitService.getRemotes();
-            for (const remote of remotes) {
-              await gitService.fetch(remote.name);
-            }
-          });
-          all = await listRemoteBranches(gitService);
-        }
-        if (all.length === 0) {
-          const message = vscode.l10n.t(
-            "No remote branches available. Fetch the remote and try again.",
-          );
-          void vscode.window.showWarningMessage(message);
-          return { success: false, error: message };
-        }
-        // Prefer a remote branch whose short name matches the local branch.
-        const preferred = all.find((r) => {
-          const slash = r.indexOf("/");
-          return slash !== -1 && r.substring(slash + 1) === branchName;
-        });
-        const ordered = preferred
-          ? [preferred, ...all.filter((r) => r !== preferred)]
-          : all;
-        const picked = await vscode.window.showQuickPick(ordered, {
-          placeHolder: vscode.l10n.t(
-            "Select upstream for '{0}'",
-            branchName,
-          ),
-        });
-        if (!picked) return { success: false, cancelled: true };
-        remoteBranch = picked;
-      } else if (!branchName && remoteBranch) {
-        const branches = await gitService.getBranches();
-        const locals = branches
-          .filter((b) => !b.isRemote && !b.name.startsWith("("))
-          .map((b) => b.name)
-          .sort((a, b) =>
-            a.localeCompare(b, undefined, { sensitivity: "base" }),
-          );
-        if (locals.length === 0) {
-          void vscode.window.showWarningMessage(
-            vscode.l10n.t("No local branches available"),
-          );
-          return {
-            success: false,
-            error: vscode.l10n.t("No local branches available"),
-          };
-        }
-        const remoteShort = remoteBranch.includes("/")
-          ? remoteBranch.substring(remoteBranch.indexOf("/") + 1)
-          : remoteBranch;
-        const preferredLocal = locals.find((n) => n === remoteShort);
-        const ordered = preferredLocal
-          ? [
-              preferredLocal,
-              ...locals.filter((n) => n !== preferredLocal),
-            ]
-          : locals;
-        const picked = await vscode.window.showQuickPick(ordered, {
-          placeHolder: vscode.l10n.t(
-            "Select local branch to track '{0}'",
-            remoteBranch,
-          ),
-        });
-        if (!picked) return { success: false, cancelled: true };
-        branchName = picked;
-      }
-
       return withProgress(ctx, async () => {
-        await gitService.setUpstream(branchName!, remoteBranch!);
+        await gitService.setUpstream(branchName, remoteBranch);
         messageRouter.broadcastEvent("gitStateChanged", { scope: "all" });
         void vscode.window.showInformationMessage(
-          vscode.l10n.t(
-            "Branch '{0}' now tracks '{1}'",
-            branchName!,
-            remoteBranch!,
-          ),
+          vscode.l10n.t("Branch '{0}' now tracks '{1}'", branchName, remoteBranch),
         );
         return {
           success: true,

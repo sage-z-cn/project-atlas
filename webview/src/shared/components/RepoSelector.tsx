@@ -1,21 +1,32 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { bridge } from "../bridge";
 import { useCommitStore } from "../store/commit-store";
 import { usePanelStore } from "../store/panel-store";
 import type { RepoInfo, RepoStatus } from "../types/git";
 import { applyRepoOrder } from "../utils/repoOrder";
+import type { BranchChangeReason } from "../utils/branchCheckout";
 import { t } from "../i18n";
 import RepoIcon from "~icons/codicon/repo";
 import RepoSelectedIcon from "~icons/codicon/repo-selected";
 import BranchIcon from "~icons/codicon/git-branch";
+import ChevronDownIcon from "~icons/codicon/chevron-down";
 import LoadingIcon from "~icons/codicon/loading";
 import { RepoContextMenu } from "./RepoContextMenu";
+import { RepoBranchPopover } from "./RepoBranchPopover";
 import "./RepoSelector.css";
 
 interface Props {
   /** Which store backs this selector — each webview owns its own store, but
    *  both listen to the host-broadcast repoChanged event so they stay in sync. */
   store: "panel" | "commit";
+  /** 分支操作成功后回调，参数为目标仓库 path（可能不是当前仓库）与操作原因。 */
+  onBranchChanged?: (repoPath: string, reason: BranchChangeReason) => void;
+  /**
+   * 分支浮层里「新建分支」的宿主实现（日志面板传入自己的 CreateBranchDialog）。
+   * 缺省用全局 PromptDialog 从指定起点创建并切换。
+   */
+  onCreateBranch?: (startPoint: string, defaultName: string) => void;
 }
 
 /**
@@ -29,9 +40,27 @@ interface Props {
  * persisted host-side under `gitAtlas.repoOrder` and shared across both views.
  * Right-click also offers direction-aware move actions (Up/Down) for precise
  * tweaks.
+ *
+ * Each chip's branch label is a branch-switch trigger: clicking it opens
+ * RepoBranchPopover for THAT repo (not necessarily the active one). The host
+ * can also request it via the `showBranchSwitcher` event (status bar click).
  */
-export function RepoSelector({ store }: Props) {
-  return store === "panel" ? <PanelRepoSelector /> : <CommitRepoSelector />;
+export function RepoSelector({
+  store,
+  onBranchChanged,
+  onCreateBranch,
+}: Props) {
+  return store === "panel" ? (
+    <PanelRepoSelector
+      onBranchChanged={onBranchChanged}
+      onCreateBranch={onCreateBranch}
+    />
+  ) : (
+    <CommitRepoSelector
+      onBranchChanged={onBranchChanged}
+      onCreateBranch={onCreateBranch}
+    />
+  );
 }
 
 /** Persist display order + optimistically mirror it into the given store. */
@@ -70,7 +99,10 @@ async function persistRepoOrder(
   }
 }
 
-function PanelRepoSelector() {
+function PanelRepoSelector({
+  onBranchChanged,
+  onCreateBranch,
+}: Pick<Props, "onBranchChanged" | "onCreateBranch">) {
   return (
     <RepoSelectorBody
       store="panel"
@@ -79,12 +111,21 @@ function PanelRepoSelector() {
       switchRepo={usePanelStore((s) => s.switchRepo)}
       repoStatuses={usePanelStore((s) => s.repoStatuses)}
       refreshingRepos={usePanelStore((s) => s.refreshingRepos)}
+      onBranchChanged={
+        onBranchChanged ??
+        // 只刷目标仓库的 chip（分支名 + 徽章）；提交图由 gitStateChanged 事件刷新。
+        ((repoPath) => void usePanelStore.getState().fetchRepoStatuses([repoPath]))
+      }
+      onCreateBranch={onCreateBranch}
       orientation="vertical"
     />
   );
 }
 
-function CommitRepoSelector() {
+function CommitRepoSelector({
+  onBranchChanged,
+  onCreateBranch,
+}: Pick<Props, "onBranchChanged" | "onCreateBranch">) {
   return (
     <RepoSelectorBody
       store="commit"
@@ -94,9 +135,23 @@ function CommitRepoSelector() {
       repoStatuses={useCommitStore((s) => s.repoStatuses)}
       refreshingRepos={useCommitStore((s) => s.refreshingRepos)}
       successFlash={useCommitStore((s) => s.successFlash)}
+      onBranchChanged={
+        onBranchChanged ??
+        ((repoPath, reason) =>
+          useCommitStore.getState().branchCheckoutDone(repoPath, reason))
+      }
+      onCreateBranch={onCreateBranch}
       orientation="vertical"
     />
   );
+}
+
+/** 分支切换浮层的打开状态：目标仓库 + 触发器位置快照 + 触发器实时查找函数。 */
+interface BranchMenuState {
+  repo: RepoInfo;
+  left: number;
+  bottom: number;
+  getTrigger: () => HTMLElement | null;
 }
 
 interface BodyProps {
@@ -117,6 +172,10 @@ interface BodyProps {
   successFlash?: string | null;
   /** Layout direction: both current hosts pass "vertical" (branch/commit sidebars). */
   orientation: "horizontal" | "vertical";
+  /** 分支操作成功后回调（参数为目标仓库 path 与操作原因）。 */
+  onBranchChanged: (repoPath: string, reason: BranchChangeReason) => void;
+  /** 「新建分支」的宿主实现；缺省走全局 PromptDialog。 */
+  onCreateBranch?: (startPoint: string, defaultName: string) => void;
 }
 
 function RepoSelectorBody({
@@ -128,6 +187,8 @@ function RepoSelectorBody({
   refreshingRepos,
   successFlash,
   orientation,
+  onBranchChanged,
+  onCreateBranch,
 }: BodyProps) {
   const [menu, setMenu] = useState<{
     x: number;
@@ -143,6 +204,9 @@ function RepoSelectorBody({
    * draws the indicator BELOW it, not above.
    */
   const [dropSide, setDropSide] = useState<"before" | "after">("before");
+  const [branchMenu, setBranchMenu] = useState<BranchMenuState | null>(null);
+  /** 各仓库 chip 上分支触发器元素：浮层定位 + 「点触发器不算点外部」都靠它。 */
+  const triggerEls = useRef(new Map<string, HTMLElement>());
 
   /**
    * Deep-scan progress. A scan may be started from this webview or from the
@@ -160,10 +224,125 @@ function RepoSelectorBody({
     });
   }, []);
 
+  /**
+   * 分支浮层的打开状态：目标仓库 + 触发器位置快照。fallback 是右键菜单入口
+   * 的坐标——该 chip 还没渲染出分支触发器（状态未就绪）时用它定位。
+   */
+  const buildBranchMenu = useCallback(
+    (repo: RepoInfo, fallback?: { x: number; y: number }): BranchMenuState => {
+      const trigger = triggerEls.current.get(repo.path);
+      const rect = trigger?.getBoundingClientRect();
+      return {
+        repo,
+        left: rect?.left ?? fallback?.x ?? 8,
+        bottom: rect?.bottom ?? fallback?.y ?? 30,
+        // 按仓库 path 实时查找触发器（不存元素快照）：仓库数变化时 chip 列表
+        // 会整体重建，旧节点已从 DOM 移除，快照会让「点触发器不算点外部」失效。
+        getTrigger: () => triggerEls.current.get(repo.path) ?? null,
+      };
+    },
+    [],
+  );
+
+  /** 点击触发器：再点一次已打开的那个仓库即收起。 */
+  const toggleBranchMenu = useCallback(
+    (repo: RepoInfo) => {
+      setBranchMenu((current) =>
+        current?.repo.path === repo.path ? null : buildBranchMenu(repo),
+      );
+    },
+    [buildBranchMenu],
+  );
+
+  /**
+   * host 发起的分支切换入口（状态栏点击）。广播面向所有 webview，只有被
+   * host 选中的面板响应——否则隐藏的那个面板里会留下一个看不见的浮层。
+   */
+  const host = store === "panel" ? "log" : "commit";
+  /** 仓库列表尚未就绪时到达的 host 请求：等列表里出现目标仓库再打开。 */
+  const pendingHostOpen = useRef<string | null>(null);
+  const latest = useRef({ repos, currentRepoPath });
+  useEffect(() => {
+    latest.current = { repos, currentRepoPath };
+  });
+
+  useEffect(() => {
+    const openFromHost = (repoPath: string | null | undefined): boolean => {
+      const { repos, currentRepoPath } = latest.current;
+      const target =
+        repos.find((r) => r.path === repoPath) ??
+        repos.find((r) => r.path === currentRepoPath) ??
+        null;
+      if (!target) return false;
+      // 只打开、不开关切换：同一请求重复到达时不会把已打开的浮层关掉。
+      setBranchMenu(buildBranchMenu(target));
+      return true;
+    };
+    const off = bridge.onEvent((event, data) => {
+      if (event !== "showBranchSwitcher") return;
+      const payload = (data ?? {}) as {
+        host?: string;
+        repoPath?: string | null;
+      };
+      if (payload.host !== host) return;
+      if (!openFromHost(payload.repoPath)) {
+        pendingHostOpen.current = payload.repoPath ?? null;
+      }
+      // 已挂载时靠这条事件打开；顺手清掉 host 的待取槽位，避免本面板稍后
+      // 重新挂载时把同一个请求再弹一次。
+      void bridge
+        .request("consumePendingBranchSwitcher", { host })
+        .catch(() => {});
+    });
+    // 面板还没挂载时状态栏点击的广播会丢失：host 把请求存进单槽，挂载后
+    // 在这里取回（与日志面板的 consumePendingFocus 同一套时序兜底）。
+    let disposed = false;
+    bridge
+      .request("consumePendingBranchSwitcher", { host })
+      .then((res) => {
+        if (disposed) return;
+        const repoPath = (res as { repoPath?: string | null } | null)
+          ?.repoPath;
+        if (!repoPath) return;
+        // 通常此刻仓库列表已就绪，直接打开；未就绪才挂起等列表到位
+        // （不能无条件挂起：列表不再变化时挂起项不会被消费，反而会在之后
+        // 任何一次列表更新时莫名其妙地弹出）。
+        if (!openFromHost(repoPath)) pendingHostOpen.current = repoPath;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      off();
+    };
+  }, [host, buildBranchMenu]);
+
+  // 仓库列表就绪后，兑现之前挂起的 host 请求。
+  useEffect(() => {
+    const pending = pendingHostOpen.current;
+    if (pending === null || repos.length === 0) return;
+    const target = repos.find((r) => r.path === pending);
+    if (!target) return;
+    pendingHostOpen.current = null;
+    setBranchMenu(buildBranchMenu(target));
+  }, [repos, buildBranchMenu]);
+
+  // 浮层的目标仓库被移除（rescan 后消失）时关掉浮层。
+  useEffect(() => {
+    if (
+      branchMenu &&
+      repos.length > 0 &&
+      !repos.some((r) => r.path === branchMenu.repo.path)
+    ) {
+      setBranchMenu(null);
+    }
+  }, [repos, branchMenu]);
+
   const openMenu = (e: React.MouseEvent, repo: RepoInfo) => {
     e.preventDefault();
     setMenu({ x: e.clientX, y: e.clientY, repo });
   };
+
+  const closeMenu = useCallback(() => setMenu(null), []);
 
   const menuEl = menu && (
     <RepoContextMenu
@@ -172,10 +351,29 @@ function RepoSelectorBody({
       repo={menu.repo}
       repos={repos}
       orientation={orientation}
-      onClose={() => setMenu(null)}
+      onClose={closeMenu}
       onReorder={(order) => void persistRepoOrder(store, order)}
+      onSwitchBranch={() => {
+        closeMenu();
+        // 右键菜单入口：一律打开（不是开关切换）。
+        setBranchMenu(buildBranchMenu(menu.repo, { x: menu.x, y: menu.y }));
+      }}
     />
   );
+
+  const branchMenuEl = branchMenu &&
+    createPortal(
+      <RepoBranchPopover
+        repo={branchMenu.repo}
+        isActiveRepo={branchMenu.repo.path === currentRepoPath}
+        anchor={{ left: branchMenu.left, bottom: branchMenu.bottom }}
+        getTrigger={branchMenu.getTrigger}
+        onClose={() => setBranchMenu(null)}
+        onChanged={onBranchChanged}
+        onCreateBranch={onCreateBranch}
+      />,
+      document.body,
+    );
 
   // `from` 由调用方解析（内部拖拽用闭包 dragPath，外部拖入回退读
   // dataTransfer）——不能在内部读 dragPath：onDrop 里同步调用本函数时
@@ -225,7 +423,13 @@ function RepoSelectorBody({
         >
           <RepoSelectedIcon width={14} height={14} />
           <span className="repo-name">{repo.name}</span>
-          <RepoBranch status={repoStatuses[repo.path]} />
+          <RepoBranch
+            repo={repo}
+            status={repoStatuses[repo.path]}
+            open={branchMenu?.repo.path === repo.path}
+            onToggle={toggleBranchMenu}
+            triggerEls={triggerEls}
+          />
           <RepoBadges
             status={repoStatuses[repo.path]}
             flashSuccess={successFlash === repo.path}
@@ -249,6 +453,7 @@ function RepoSelectorBody({
           )}
         </div>
         {menuEl}
+        {branchMenuEl}
       </div>
     );
   }
@@ -327,7 +532,13 @@ function RepoSelectorBody({
               <RepoIcon width={14} height={14} />
             )}
             <span className="repo-name">{repo.name}</span>
-            <RepoBranch status={repoStatuses[repo.path]} />
+            <RepoBranch
+              repo={repo}
+              status={repoStatuses[repo.path]}
+              open={branchMenu?.repo.path === repo.path}
+              onToggle={toggleBranchMenu}
+              triggerEls={triggerEls}
+            />
             <RepoBadges
               status={repoStatuses[repo.path]}
               flashSuccess={successFlash === repo.path}
@@ -345,21 +556,78 @@ function RepoSelectorBody({
         </div>
       )}
       {menuEl}
+      {branchMenuEl}
     </div>
   );
 }
 
+interface RepoBranchProps {
+  repo: RepoInfo;
+  status?: RepoStatus;
+  /** 该仓库的分支浮层是否打开。 */
+  open: boolean;
+  onToggle: (repo: RepoInfo) => void;
+  /** 各 chip 的触发器元素登记表（供浮层定位与「点触发器不算点外部」）。 */
+  triggerEls: React.MutableRefObject<Map<string, HTMLElement>>;
+}
+
 /**
- * Current-branch label. Renders a git-branch glyph + branch name, sitting
- * between the repo name and the status badges.
+ * Current-branch label + branch-switch trigger. Renders a git-branch glyph +
+ * branch name between the repo name and the status badges; clicking it opens
+ * the branch popover for this repo, while the rest of the chip keeps switching
+ * the active repo.
+ *
+ * The label reads `HEAD` when the repo has no current branch (detached HEAD or
+ * a repo without commits — RepoStatus cannot tell them apart): the switcher is
+ * exactly how you get back onto a branch from detached HEAD, so the trigger
+ * must stay available. Nothing renders until the status has loaded at all,
+ * otherwise every chip would flash `HEAD` during startup.
+ *
+ * chip 本体是一个 <button>，内部不能再嵌套按钮：触发器是带 role="button" 的
+ * span。它落在 chip 的键盘可达路径上（Tab 进入 chip 后再 Tab 一步），Enter /
+ * Space 打开浮层，筛选框自动聚焦。
  */
-function RepoBranch({ status }: { status?: RepoStatus }) {
+function RepoBranch({ repo, status, open, onToggle, triggerEls }: RepoBranchProps) {
   const branch = status?.branch;
-  if (!branch) return null;
+  if (!status) return null;
+  const switchHint = t("Click to switch branch");
   return (
-    <span className="repo-branch" title={t("Branch: {0}", branch)}>
-      <BranchIcon width={12} height={12} />
-      <span className="branch-name">{branch}</span>
+    <span className="repo-branch">
+      <span
+        ref={(el) => {
+          if (el) triggerEls.current.set(repo.path, el);
+          else triggerEls.current.delete(repo.path);
+        }}
+        className="repo-branch-trigger"
+        role="button"
+        tabIndex={0}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={t("Switch Branch")}
+        title={branch ? `${t("Branch: {0}", branch)}\n${switchHint}` : switchHint}
+        onClick={(e) => {
+          // 不冒泡到 chip：chip 的点击是「切换当前仓库」。
+          e.stopPropagation();
+          onToggle(repo);
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          // 阻止外层 <button> 的默认激活（同样会触发切仓）与 Space 滚动。
+          e.preventDefault();
+          e.stopPropagation();
+          onToggle(repo);
+        }}
+        onKeyUp={(e) => {
+          // Space 的点击激活发生在 keyup，这里也要拦。
+          if (e.key !== " ") return;
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+      >
+        <BranchIcon width={12} height={12} />
+        <span className="branch-name">{branch || t("HEAD")}</span>
+        <ChevronDownIcon className="repo-branch-chevron" width={12} height={12} />
+      </span>
     </span>
   );
 }

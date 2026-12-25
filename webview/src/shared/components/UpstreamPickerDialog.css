@@ -1,0 +1,102 @@
+/* ─── UpstreamPickerDialog（设置分支上游的选择弹窗） ────────────────────
+ * 弹窗外壳与操作区复用共享 .dialog-* 样式；这里只定义筛选框下方的候选
+ * 列表与空态提示。行用 div 而非 button——面板里有全局 button 实心样式，
+ * 且行不需要独立焦点（键盘操作统一挂在 .upstream-picker-body 上）。 */
+.upstream-picker-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.upstream-picker-list {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 2px;
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-widget-border, #454545));
+  border-radius: 4px;
+  scrollbar-width: thin;
+}
+
+.upstream-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 3px;
+  font-size: 12px;
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+}
+
+.upstream-picker-row:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.15));
+  color: var(--vscode-list-hoverForeground, inherit);
+}
+
+/* 选中项：没有独立焦点的单选列表，用 activeSelection 而非 focus 高亮。 */
+.upstream-picker-row[aria-selected="true"] {
+  background: var(
+    --vscode-list-activeSelectionBackground,
+    var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.2))
+  );
+  color: var(--vscode-list-activeSelectionForeground, inherit);
+}
+
+.upstream-picker-row svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+
+.upstream-picker-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.upstream-picker-row-note {
+  flex-shrink: 0;
+  font-size: 11px;
+  opacity: 0.6;
+}
+
+/* 空态：说明 + 可选的动作按钮（远程分支为空时的「抓取」）。 */
+.upstream-picker-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 2px;
+  font-size: 12px;
+  opacity: 0.8;
+  overflow-wrap: anywhere;
+}
+
+.upstream-picker-hint svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.upstream-picker-spin {
+  animation: upstream-picker-spin 0.9s linear infinite;
+}
+
+@keyframes upstream-picker-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .upstream-picker-spin {
+    animation-duration: 2.4s;
+  }
+}
