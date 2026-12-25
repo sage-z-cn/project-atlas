@@ -65,8 +65,9 @@
 }
 
 /* ─── 筛选框 ───────────────────────────────────────────────────────────
- * 外观同侧栏顶部的分支搜索框：细边框方角输入框 + 左侧放大镜，悬停 / 聚焦
- * 时边框亮起 focusBorder；有内容时右侧出现清除按钮。 */
+ * 输入框配色复用共享的 .dialog-input（与贮藏等弹窗一致），这里只覆盖
+ * 浮层搜索框的布局与左右图标留白；悬停 / 聚焦时边框亮起 focusBorder，
+ * 有内容时右侧出现清除按钮。 */
 .repo-branch-popover-search {
   position: relative;
   display: flex;
@@ -90,26 +91,13 @@
   height: auto;
   padding: 4px 24px;
   font-size: 12px;
-  font-family: inherit;
-  color: var(--vscode-input-foreground, #cccccc);
-  background: var(--vscode-input-background, #1e1e1e);
-  border: 1px solid var(--vscode-input-border, #3c3c3c);
-  border-radius: 3px;
   outline: none;
   box-sizing: border-box;
-  transition: border-color 0.15s;
 }
 
 .repo-branch-popover-search:hover input,
 .repo-branch-popover-search input:focus {
   border-color: var(--vscode-focusBorder, #3574f0);
-}
-
-.repo-branch-popover-search input::placeholder {
-  color: var(
-    --vscode-input-placeholderForeground,
-    var(--description-fg, #999999)
-  );
 }
 
 .repo-branch-popover-search-clear {

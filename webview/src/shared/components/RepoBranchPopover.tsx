@@ -35,6 +35,7 @@ import AddIcon from "~icons/codicon/add";
 import SearchIcon from "~icons/codicon/search";
 import CloseIcon from "~icons/codicon/close";
 import LoadingIcon from "~icons/codicon/loading";
+import "./Dialog.css";
 import "./RepoBranchPopover.css";
 
 interface Props {
@@ -600,6 +601,7 @@ export function RepoBranchPopover({
             <input
               ref={inputRef}
               type="text"
+              className="dialog-input"
               value={query}
               placeholder={t("Filter branches...")}
               spellCheck={false}
