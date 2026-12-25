@@ -4,6 +4,17 @@ All notable changes to the "project-atlas" extension will be documented in this 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+#### 1.41.0
+**新功能**
+- **Git**：新增仓库分支切换浮层，并支持在 webview 内打开分支操作弹窗
+- **面板**：标签列表超过上限时自动折叠，并固定搜索栏与当前分支
+
+**Bug 修复**
+- **Commit**：修复工具栏的自适应问题，stash 元信息过长时改为渐进隐藏，并修正右键菜单弹出位置
+
+**改进**
+- **Webview**：分支筛选输入框改用共享输入框样式，输入体验与其他输入框保持一致
+
 #### 1.40.2
 **Bug 修复**
 - **Commit**: 修复切换标签页后虚拟列表未挂载导致的渲染异常
