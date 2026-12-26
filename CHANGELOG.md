@@ -4,6 +4,12 @@ All notable changes to the "project-atlas" extension will be documented in this 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+#### 1.41.1
+**改进**
+- **Git**: 调整仓库 chip 布局：去掉名称前的仓库图标，名称左对齐并自适应填充，状态徽标移至名称与分支之间，分支标签固定在右侧并保证最小宽度
+- **Git**: 分支切换浮层标题改为目标仓库名，右上角新增关闭按钮
+- **Git**: 未提交徽标符号由 ● 改为 *，悬停分支标签时不再显示下拉箭头
+
 #### 1.41.0
 **新功能**
 - **Git**：新增仓库分支切换浮层，并支持在 webview 内打开分支操作弹窗
