@@ -154,7 +154,7 @@ export interface RepoStatus {
   /** Commits behind the comparison ref. `null` under the same conditions as
    *  {@link ahead} — chip hides ↓. */
   behind: number | null;
-  /** Uncommitted file count (modified + staged + untracked). Chip hides ● when 0. */
+  /** Uncommitted file count (modified + staged + untracked). Chip hides * when 0. */
   dirty: number;
   /** Current branch name. `null`/`undefined` for detached HEAD or unknown — chip hides it. */
   branch?: string | null;

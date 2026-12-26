@@ -34,6 +34,9 @@
   color: var(--app-fg);
   border: 1px solid var(--border);
   cursor: pointer;
+  /* chip 是 <button>，UA 样式默认把按钮内容居中；repo-name 作为填充元素
+   * 撑满左侧空间后短名字会浮到中间，必须显式左对齐。 */
+  text-align: left;
   white-space: nowrap;
   font-size: var(--font-size);
   font-family: var(--font-family);
@@ -137,33 +140,40 @@
 /* Resting cursor is default (chip is primarily a click-to-switch control).
    The grab/grabbing cursors appear only once a drag has started (.dragging). */
 
-/* No fixed max-width here: a hard cap truncated the name even when the list
- * had plenty of room left. Scarcity is positional instead — vertical chips
- * share the finite sidebar width (truncates only when the whole chip
- * genuinely overflows). The ellipsis machinery stays for that case. */
+/* Repo name is the chip's fill element: grow=1 takes every spare pixel,
+ * which pins the badges + branch block to the right edge on full-width
+ * vertical chips (a no-op on content-width horizontal chips). No fixed
+ * max-width — the ellipsis only kicks in when the chip genuinely overflows,
+ * after the branch has shrunk to its floor (see .repo-branch). */
 .repo-selector .repo-chip .repo-name {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 /* ─── Branch label (current branch name) ───────────────────────────────
- * Identity info (which branch), rendered as a sibling of the status badges
- * but visually subordinate to the repo name (which repo). Weaker weight via
- * lower opacity + slightly smaller font; the git-branch glyph signals its
- * role so no textual prefix is needed. Hidden entirely by the component for
- * detached HEAD / unknown branch, so these rules are inert then.
+ * Identity info (which branch), rendered after the status badges as a
+ * right-anchored block: the repo-name (grow=1) absorbs all slack, so this
+ * always sits at the chip's right edge with the badges immediately before
+ * it. Visually subordinate to the repo name (which repo) via lower opacity +
+ * slightly smaller font; the git-branch glyph signals its role so no textual
+ * prefix is needed. Nothing renders until the status has loaded (RepoBranch),
+ * so these rules are inert then.
  *
- * Like the repo-name, uncapped: horizontal chips are content-width inside a
- * vertical chips share the sidebar width and trims HERE first when space runs
- * short (high flex-shrink in the vertical rule below) before the
- * higher-priority repo-name yields anything.
+ * Sizing: content-width, shrink=3 (vs the repo-name's shrink=1) so a cramped
+ * chip trims the branch first — but never below min-width. That floor is the
+ * guard against a narrow sidebar collapsing the label to a bare glyph: past
+ * it the branch is frozen and the repo-name yields the rest. flex-end keeps
+ * the trigger flush right when a short name leaves slack inside the floor.
  */
 .repo-selector .repo-chip .repo-branch {
   display: inline-flex;
+  justify-content: flex-end;
   align-items: center;
   gap: 3px;
-  min-width: 0;
-  overflow: hidden;
+  flex: 0 3 auto;
+  min-width: 5em;
   white-space: nowrap;
   opacity: 0.75;
   font-size: 0.92em;
@@ -181,22 +191,17 @@
   opacity: 0.9;
 }
 
-/* Vertical: branch fills the middle between repo-name and right-aligned
- * badges. grow=1 consumes slack exactly as before, so the resting look is
- * unchanged. shrink=3 vs the repo-name's default shrink=1 encodes the trim
- * order on a cramped chip: the subordinate branch collapses first and the
- * higher-priority repo-name holds out until only it remains.
- */
-.repo-selector.vertical .repo-chip .repo-branch {
-  flex: 1 3 auto;
-}
-
 /* ─── Branch switch trigger ────────────────────────────────────────────
- * .repo-branch 只是布局容器（撑满 chip 中段），真正可点的是内层
+ * .repo-branch 只是布局容器（chip 右侧的分支列），真正可点的是内层
  * .repo-branch-trigger：点它弹出该仓库的分支切换浮层，chip 其余区域仍是
- * 「切换当前仓库」。高亮只落在标签周围，不铺满中段空白；padding 与负
- * margin 抵消，静止时的布局与纯标签完全一致。容器不再裁切（省略号由
- * .branch-name 自己负责），负 margin 的高亮才不会被切掉一圈。 */
+ * 「切换当前仓库」。高亮只落在标签周围，不铺满分支列的空白；padding 与负
+ * margin 抵消，静止时的布局与纯标签完全一致。容器不裁切（省略号由
+ * .branch-name 自己负责），负 margin 的高亮才不会被切掉一圈。
+ *
+ * 触发器不设 max-width 百分比上限：负 margin 让容器的内容宽度天然比触发
+ * 器窄 6px，`max-width: 100%` 会把标签恒定削掉这 6px（哪怕 chip 很宽也出
+ * 省略号）。空间不足时由触发器自身的 flex-shrink 收缩，外边距盒正好贴满
+ * 容器。 */
 .repo-selector .repo-chip .repo-branch {
   overflow: visible;
 }
@@ -206,7 +211,6 @@
   align-items: center;
   gap: 3px;
   min-width: 0;
-  max-width: 100%;
   padding: 1px 3px;
   margin: -1px -3px;
   border-radius: 3px;
@@ -220,30 +224,6 @@
   background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.31));
 }
 
-/* 下拉指示箭头：静止时宽度为 0（不挤占分支名），chip 悬停 / 触发器聚焦 /
- * 浮层打开时展开。 */
-.repo-selector .repo-chip .repo-branch-chevron {
-  width: 0;
-  opacity: 0;
-  overflow: hidden;
-  transition:
-    width 0.12s,
-    opacity 0.12s;
-}
-
-.repo-selector .repo-chip:hover .repo-branch-chevron,
-.repo-selector
-  .repo-chip
-  .repo-branch-trigger:focus-visible
-  .repo-branch-chevron,
-.repo-selector
-  .repo-chip
-  .repo-branch-trigger[aria-expanded="true"]
-  .repo-branch-chevron {
-  width: 12px;
-  opacity: 0.7;
-}
-
 /* unplugin-icons renders <svg> inline by default, whose baseline adds a gap
  * below the glyph and breaks vertical centering inside the flex chip. Force
  * block layout so align-items:center centers it cleanly. */
@@ -255,28 +235,26 @@
 /* ─── Vertical layout (branch sidebar / commit panel) ──────────────────
  * Chips stack and each takes full width. max-height + overflow-y live on the
  * base .repo-selector rule so both hosts share them.
+ *
+ * No width cap on the vertical repo-name: a roomy chip shows the name in
+ * full; on a genuinely cramped chip only real overflow trims anything, and
+ * the branch (higher flex-shrink, floored by its min-width) gives way first.
  */
 .repo-selector.vertical .repo-chip {
   width: 100%;
   justify-content: flex-start;
 }
 
-/* No width cap on the vertical repo-name either — the old rules pinned it to
- * 40% whenever a branch label existed, ellipsizing names while free space
- * sat right next to them. With no cap, a roomy chip shows the name in full;
- * on a genuinely cramped chip only real overflow trims anything, and the
- * branch (higher flex-shrink above) gives way first. */
-
-/* ─── Status badges (↑ ahead / ↓ behind / ● dirty) ─────────────────────
- * margin-left:auto pushes the badge cluster to the right edge: a no-op in
- * horizontal mode (chips are content-width) but in vertical mode chips are
- * full-width, so this right-aligns the badges.
+/* ─── Status badges (↑ ahead / ↓ behind / * dirty) ─────────────────────
+ * Sits between the repo-name and the branch block. Never shrinks: the counts
+ * are short fixed text, so on a cramped chip the name and branch take the
+ * trim (see their rules) rather than clipping a badge.
  */
 .repo-selector .repo-chip .repo-badges {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .repo-selector .repo-chip .badge {
@@ -291,7 +269,7 @@
 
 /* Badges inherit the chip's text color (app-fg normally, button-fg when
  * active) — no per-status colors, no background. Status is conveyed by the
- * ↑/↓/● glyph itself, not by color. */
+ * ↑/↓/* glyph itself, not by color. */
 
 /* Push-success flash: ✓ temporarily replaces ↑/↓. Inherit the chip color so
  * it stays readable on the active (button-bg / often green) chip — a green ✓

@@ -7,10 +7,7 @@ import type { RepoInfo, RepoStatus } from "../types/git";
 import { applyRepoOrder } from "../utils/repoOrder";
 import type { BranchChangeReason } from "../utils/branchCheckout";
 import { t } from "../i18n";
-import RepoIcon from "~icons/codicon/repo";
-import RepoSelectedIcon from "~icons/codicon/repo-selected";
 import BranchIcon from "~icons/codicon/git-branch";
-import ChevronDownIcon from "~icons/codicon/chevron-down";
 import LoadingIcon from "~icons/codicon/loading";
 import { RepoContextMenu } from "./RepoContextMenu";
 import { RepoBranchPopover } from "./RepoBranchPopover";
@@ -421,18 +418,17 @@ function RepoSelectorBody({
           title={repo.path}
           onContextMenu={(e) => openMenu(e, repo)}
         >
-          <RepoSelectedIcon width={14} height={14} />
           <span className="repo-name">{repo.name}</span>
+          <RepoBadges
+            status={repoStatuses[repo.path]}
+            flashSuccess={successFlash === repo.path}
+          />
           <RepoBranch
             repo={repo}
             status={repoStatuses[repo.path]}
             open={branchMenu?.repo.path === repo.path}
             onToggle={toggleBranchMenu}
             triggerEls={triggerEls}
-          />
-          <RepoBadges
-            status={repoStatuses[repo.path]}
-            flashSuccess={successFlash === repo.path}
           />
           {refreshingRepos.includes(repo.path) && (
             <LoadingIcon className="repo-refreshing" width={12} height={12} />
@@ -526,22 +522,17 @@ function RepoSelectorBody({
               handleDrop(from, repo.path, dropSide);
             }}
           >
-            {repo.path === currentRepoPath ? (
-              <RepoSelectedIcon width={14} height={14} />
-            ) : (
-              <RepoIcon width={14} height={14} />
-            )}
             <span className="repo-name">{repo.name}</span>
+            <RepoBadges
+              status={repoStatuses[repo.path]}
+              flashSuccess={successFlash === repo.path}
+            />
             <RepoBranch
               repo={repo}
               status={repoStatuses[repo.path]}
               open={branchMenu?.repo.path === repo.path}
               onToggle={toggleBranchMenu}
               triggerEls={triggerEls}
-            />
-            <RepoBadges
-              status={repoStatuses[repo.path]}
-              flashSuccess={successFlash === repo.path}
             />
             {refreshingRepos.includes(repo.path) && (
               <LoadingIcon className="repo-refreshing" width={12} height={12} />
@@ -573,9 +564,9 @@ interface RepoBranchProps {
 
 /**
  * Current-branch label + branch-switch trigger. Renders a git-branch glyph +
- * branch name between the repo name and the status badges; clicking it opens
- * the branch popover for this repo, while the rest of the chip keeps switching
- * the active repo.
+ * branch name as a right-anchored block after the status badges; clicking it
+ * opens the branch popover for this repo, while the rest of the chip keeps
+ * switching the active repo.
  *
  * The label reads `HEAD` when the repo has no current branch (detached HEAD or
  * a repo without commits — RepoStatus cannot tell them apart): the switcher is
@@ -626,7 +617,6 @@ function RepoBranch({ repo, status, open, onToggle, triggerEls }: RepoBranchProp
       >
         <BranchIcon width={12} height={12} />
         <span className="branch-name">{branch || t("HEAD")}</span>
-        <ChevronDownIcon className="repo-branch-chevron" width={12} height={12} />
       </span>
     </span>
   );
@@ -653,7 +643,7 @@ function RepoBadges({
         </span>
         {dirty ? (
           <span className="badge dirty" title={t("{0} uncommitted files", dirty)}>
-            ●{dirty}
+            *{dirty}
           </span>
         ) : null}
       </span>
@@ -674,7 +664,7 @@ function RepoBadges({
       ) : null}
       {dirty ? (
         <span className="badge dirty" title={t("{0} uncommitted files", dirty)}>
-          ●{dirty}
+          *{dirty}
         </span>
       ) : null}
     </span>

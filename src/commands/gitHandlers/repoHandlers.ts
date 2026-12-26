@@ -82,7 +82,7 @@ export function registerRepoHandlers(ctx: GitHandlerContext): void {
     return { repoPath };
   });
 
-  // ── Per-repo status badges (RepoSelector ↑/↓/● counts) ───────────────
+  // ── Per-repo status badges (RepoSelector ↑/↓/* counts) ───────────────
   // Fetches the ahead/behind/dirty counts for the requested repos so the chip
   // strip can render badges. Each repo is independently try/caught so a single
   // broken repo (no commits yet, git failure, detached HEAD) never aborts the

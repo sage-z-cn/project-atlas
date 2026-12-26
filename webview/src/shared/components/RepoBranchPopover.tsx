@@ -590,11 +590,23 @@ export function RepoBranchPopover({
           onKeyDown={onKeyDown}
         >
           <div className="repo-branch-popover-head">
-            <span className="repo-branch-popover-title">{t("Switch Branch")}</span>
-            {busy ? <LoadingIcon className="repo-branch-popover-spin" /> : null}
-            <span className="repo-branch-popover-repo" title={repo.path}>
+            {/* 标题 = 目标仓库名（非当前仓库的 chip 也能切分支，操作对象必须
+                一眼可见）；完整路径走 title 提示。 */}
+            <span className="repo-branch-popover-title" title={repo.path}>
               {repo.name}
             </span>
+            {busy ? <LoadingIcon className="repo-branch-popover-spin" /> : null}
+            {/* 关闭按钮不可聚焦（与筛选清除、列表行同一套键盘模型）：焦点始终
+                留在筛选框，方向键 / 回车驱动列表，Escape 关闭浮层。 */}
+            <div
+              className="dialog-close"
+              role="button"
+              aria-label={t("Close")}
+              title={t("Close")}
+              onClick={onClose}
+            >
+              <CloseIcon />
+            </div>
           </div>
           <div className="repo-branch-popover-search">
             <SearchIcon />
