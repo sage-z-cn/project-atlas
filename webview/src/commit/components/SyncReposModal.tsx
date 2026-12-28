@@ -4,6 +4,7 @@ import { t } from "../../shared/i18n";
 import { useCommitStore } from "../../shared/store/commit-store";
 import type { Commit, RepoInfo } from "../../shared/types/git";
 import { ModalOverlay } from "../../shared/components/Modal";
+import "../../shared/components/Dialog.css";
 import CloseIcon from "~icons/codicon/close";
 import ChevronRightIcon from "~icons/codicon/chevron-right";
 import LoadingIcon from "~icons/codicon/loading";
@@ -22,10 +23,11 @@ import WarningIcon from "~icons/codicon/warning";
 // 反映远端真实状态，而不是上次 fetch 遗留的本地 remote-tracking ref。
 // 三个动作按钮始终可用（仅批次执行中与未勾选时禁用）：远端检查在途时点击，
 // 按钮进入 loading 并排队等待检查结束，检查一结束自动接着执行，用户无需
-// 盯着「正在检查远端...」等它变成可点。排在检查期间、尚未开跑时关闭弹窗
-// 会丢弃该排队批次，不会在弹窗关掉后还在后台拉起拉取/推送。
-// 已开跑的拉取/推送期间弹窗可以关闭：请求继续在后台串行执行，结束后由后端
-// 广播 gitStateChanged 刷新徽章，弹窗不再弹出任何提示。
+// 盯着「正在检查远端...」等它变成可点。
+// 关闭弹窗不打断批次：排在检查期间的批次在检查结束后照常开跑，已开跑的
+// 拉取/推送在后台串行执行。关闭后的批次按点击那一刻的勾选执行（重开弹窗是
+// 新会话，它的勾选不算到这一批上）；结果只回填给仍打开着的同一会话，结束后
+// 由后端广播 gitStateChanged 刷新徽章，弹窗不再弹出任何提示。
 
 /** 底部三个动作；sync 依次执行 pull、push 两个步骤。 */
 type SyncStep = "pull" | "push";
@@ -258,7 +260,8 @@ export function SyncReposModal() {
     [aheadCommits, loadingAhead, repoStatuses],
   );
 
-  /** 执行一批拉取 / 推送 / 同步；已开跑后弹窗关闭仍会跑完，只是不再展示结果。 */
+  /** 执行一批拉取 / 推送 / 同步；弹窗关闭不打断批次（见文件头），结果只
+   *  回填给发起它的、仍打开着的会话。 */
   const run = useCallback(
     async (action: SyncAction) => {
       // 同步闸门：state 里的 running 要等下一次渲染才可见，连点两个按钮
@@ -270,6 +273,10 @@ export function SyncReposModal() {
       const session = sessionRef.current;
       /** 结果只回填到发起本批次的、且仍打开着的弹窗会话。 */
       const stillMine = () => openRef.current && sessionRef.current === session;
+      /** 点击那一刻的勾选：批次可能在等远端检查期间被关掉弹窗，关闭后
+       *  照常执行时就按它跑——关闭后勾选不会再变，重开弹窗的勾选属于新
+       *  会话，不能算到这一批上。 */
+      const clicked = new Set(selectedRef.current);
       const steps: SyncStep[] = action === "sync" ? ["pull", "push"] : [action];
       setRunning(action);
       setResult(null);
@@ -281,12 +288,10 @@ export function SyncReposModal() {
         // 仓库」这类不经过本弹窗的检查。
         if (useCommitStore.getState().repoChecking) {
           await waitForRemoteCheck();
-          // 等待期间弹窗被关闭（或关闭后又重开成新会话）：批次还没开跑，
-          // 直接丢弃，不能关了弹窗还在后台拉起拉取/推送。
-          if (!stillMine()) return;
         }
-        // 等待期间仓库列表可能变化并触发自动全选重算：以开跑时的勾选为准。
-        const targets = selectedRef.current;
+        // 同一会话仍开着：以开跑时的勾选为准（等待期间仓库列表可能变化并
+        // 触发自动全选重算）；弹窗已关闭或重开成新会话：用点击那一刻的勾选。
+        const targets = stillMine() ? selectedRef.current : clicked;
         if (targets.size === 0) return;
         const outcome: SyncResult = {
           pulled: [],
@@ -364,13 +369,37 @@ export function SyncReposModal() {
       ariaLabel={t("Sync Repositories")}
       cardClass="modal-sync"
     >
-      <div className="new-version-modal-head">
-        <span className="new-version-modal-title">
-          {t("Sync Repositories")}
-        </span>
+      {/* 标题下挂一行检查状态：一轮 git fetch 期间显示「检查中」，结束后显示
+          上次检查时间。挂在标题区而不是动作行，窄侧栏下不与三个按钮抢宽度；
+          没有它用户无法判断 ↑↓ 计数是实时数据还是上次 fetch 的残留。状态来自
+          host 的 remoteCheckStateChanged（覆盖工具栏「刷新全部仓库」等所有
+          入口）。 */}
+      <div className="dialog-head repo-sync-head">
+        <div className="repo-sync-heading">
+          <span className="dialog-title">{t("Sync Repositories")}</span>
+          <div className="repo-sync-checkstate" role="status">
+            {checking ? (
+              <>
+                <LoadingIcon
+                  className="repo-sync-checkstate-icon"
+                  width={12}
+                  height={12}
+                />
+                <span>{t("Checking remotes...")}</span>
+              </>
+            ) : repoLastCheckedAt !== null ? (
+              <span>
+                {t(
+                  "Last checked: {0}",
+                  new Date(repoLastCheckedAt).toLocaleTimeString(),
+                )}
+              </span>
+            ) : null}
+          </div>
+        </div>
         <button
           type="button"
-          className="commit-message-banner-close"
+          className="dialog-close"
           aria-label={t("Cancel")}
           onClick={close}
         >
@@ -601,30 +630,7 @@ export function SyncReposModal() {
         </div>
       )}
 
-      <div className="new-version-prompt-actions">
-        {/* 检查远端状态：一轮 git fetch 期间显示「检查中」，结束后显示上次
-            检查时间。与动作按钮同一行、靠左；没有它用户无法判断 ↓n 是实时
-            数据还是上次 fetch 的残留。状态来自 host 的 remoteCheckStateChanged
-            （覆盖所有入口）。 */}
-        <div className="repo-sync-checkstate" role="status">
-          {checking ? (
-            <>
-              <LoadingIcon
-                className="repo-sync-checkstate-icon"
-                width={12}
-                height={12}
-              />
-              <span>{t("Checking remotes...")}</span>
-            </>
-          ) : repoLastCheckedAt !== null ? (
-            <span>
-              {t(
-                "Last checked: {0}",
-                new Date(repoLastCheckedAt).toLocaleTimeString(),
-              )}
-            </span>
-          ) : null}
-        </div>
+      <div className="dialog-actions">
         <button
           type="button"
           className="btn btn-secondary"
